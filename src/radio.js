@@ -1,0 +1,192 @@
+// Internet radio stations, library shuffle station, artist/genre/song radio and daily picks.
+
+import { PAGE_SIZE, list, t } from "./config.js";
+import { toTrack } from "./mappers.js";
+import { optionalRequest, request } from "./subsonic.js";
+
+export const RADIO_SHUFFLE = "navidrome-plus:radio:shuffle";
+export const RADIO_STARRED = "navidrome-plus:radio:starred";
+export const RADIO_DAILY = "navidrome-plus:radio:daily";
+const PREFIX = "navidrome-plus:radio:";
+const INTERENT_PREFIX = `${PREFIX}internet:`;
+const ARTIST_PREFIX = `${PREFIX}artist:`;
+const GENRE_PREFIX = `${PREFIX}genre:`;
+const TRACK_PREFIX = `${PREFIX}track:`;
+
+const encodePart = (v) => encodeURIComponent(String(v));
+
+export function artistRadioId(artistId, name) {
+  return `${ARTIST_PREFIX}${encodeURIComponent(artistId)}:${encodeURIComponent(name || "")}`;
+}
+
+export function genreRadioId(genre) {
+  return `${GENRE_PREFIX}${encodePart(genre)}`;
+}
+
+export function trackRadioId(trackId) {
+  return `${TRACK_PREFIX}${encodePart(trackId)}`;
+}
+
+function dedupeTracks(tracks, limit = 50) {
+  const seen = new Set();
+  const out = [];
+  for (const tr of tracks) {
+    if (!tr || !tr.id || seen.has(String(tr.id))) continue;
+    seen.add(String(tr.id));
+    out.push(toTrack(tr));
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+export async function stations() {
+  const radios = await optionalRequest("getInternetRadioStations");
+  const net = list(radios?.internetRadioStations?.internetRadioStation)
+    .filter((r) => r.streamUrl)
+    .map((r) => ({
+      id: `${INTERENT_PREFIX}${encodePart(r.id)}`,
+      name: r.name || t("Radio", "网络电台"),
+      description: r.homePageUrl || r.streamUrl || "",
+      imageUrl: r.imageUrl || undefined,
+    }));
+  return [
+    { id: RADIO_DAILY, name: t("Daily Mix", "每日推荐"), description: t("A fresh mix from your library and favourites", "根据曲库与收藏为你每日混音推荐") },
+    { id: RADIO_SHUFFLE, name: t("Library Radio", "曲库漫游电台"), description: t("Endless shuffle from your whole library, avoiding recent repeats", "全曲库随机播放并尽量避免重复") },
+    { id: RADIO_STARRED, name: t("Favourites Radio", "收藏歌曲电台"), description: t("Your liked songs mixed with similar tracks", "你的收藏歌曲混合相似推荐") },
+    ...net,
+  ];
+}
+
+function internetId(id) {
+  const s = String(id || "");
+  if (!s.startsWith(INTERENT_PREFIX)) return null;
+  try { return decodeURIComponent(s.slice(INTERENT_PREFIX.length)); } catch { return s.slice(INTERENT_PREFIX.length); }
+}
+
+function findInternetStation(id) {
+  return optionalRequest("getInternetRadioStations").then((r) => {
+    const target = internetId(id);
+    return list(r?.internetRadioStations?.internetRadioStation).find((x) => String(x.id) === String(target));
+  });
+}
+
+export function resolveInternetRadioStation(trackId) {
+  // Returns a promise of the radio station track (single pseudo-track for a stream).
+  return findInternetStation(trackId).then((r) => {
+    if (!r) return null;
+    return {
+      id: String(trackId),
+      name: r.name || "Radio",
+      artists: [],
+      album: { id: String(trackId), name: t("Radio", "网络电台") },
+      duration: 0,
+      streamUrl: r.streamUrl,
+    };
+  });
+}
+
+export async function stationNext({ id } = {}) {
+  if (id === RADIO_SHUFFLE) {
+    const res = await request("getRandomSongs", { size: 100 });
+    const songs = list(res.randomSongs?.song);
+    let recent = [];
+    try { recent = host.storage.get("radioRecent") || []; } catch { recent = []; }
+    let picked = songs.filter((s) => !recent.includes(String(s.id)));
+    if (picked.length < 10) {
+      picked = songs;
+      recent = [];
+    }
+    const tracks = dedupeTracks(shuffleArray(picked), 20);
+    const nextRecent = [...recent, ...tracks.map((tr) => tr.id)].slice(-300);
+    try { host.storage.set("radioRecent", nextRecent); } catch { /* ignore */ }
+    return tracks;
+  }
+  if (id === RADIO_STARRED) {
+    const starred = (await request("getStarred2")).starred2 || {};
+    const likedSongs = list(starred.song);
+    if (!likedSongs.length) return stationNext({ id: RADIO_SHUFFLE });
+    const seeds = shuffleArray(likedSongs).slice(0, 4);
+    const similars = await Promise.all(seeds.map((s) =>
+      optionalRequest("getSimilarSongs2", { id: s.id, count: 40 }).then((r) => list(r?.similarSongs2?.song))
+    ));
+    const merged = shuffleArray([...seeds, ...similars.flat()]);
+    return dedupeTracks(merged, 30);
+  }
+  if (id === RADIO_DAILY) {
+    // Deterministic daily seed -> pick albums + random songs mixed with starred ones.
+    const daySeed = Math.floor(Date.now() / 86400000);
+    const starred = (await request("getStarred2")).starred2 || {};
+    const [rand1, rand2] = await Promise.all([
+      request("getRandomSongs", { size: 60 }),
+      optionalRequest("getSimilarSongs2", { id: starred.song?.[daySeed % (starred.song?.length || 1)]?.id || "", count: 30 }),
+    ]);
+    return dedupeTracks(shuffleArray([
+      ...list(starred.song).slice(daySeed % 10).slice(0, 20),
+      ...list(rand1?.randomSongs?.song),
+      ...list(rand2?.similarSongs2?.song),
+    ]), 40);
+  }
+  const s = String(id || "");
+  if (s.startsWith(ARTIST_PREFIX)) {
+    const rest = s.slice(ARTIST_PREFIX.length);
+    const artistId = decodeURIComponent(rest.split(":")[0] || "");
+    const info = await optionalRequest("getArtistInfo2", { id: artistId });
+    const similarArtists = list(info?.artistInfo2?.similarArtist);
+    const [top, topSimilar] = await Promise.all([
+      optionalRequest("getTopSongs", { artist: rest.split(":")[1] ? decodeURIComponent(rest.split(":").slice(1).join(":")) : "", count: 20 }),
+      Promise.all(similarArtists.slice(0, 3).map((a) =>
+        optionalRequest("getTopSongs", { artist: a.name, count: 10 }).then((r) => list(r?.topSongs?.song))
+      )),
+    ]);
+    let tracks = dedupeTracks(list(top?.topSongs?.song), 30);
+    if (!tracks.length) {
+      const albums = await request("getArtist", { id: artistId }).catch(() => null);
+      tracks = dedupeTracks(list(albums?.artist?.album).slice(0, 5), 5);
+    }
+    const extra = shuffleArray(topSimilar.flat());
+    if (tracks.length && tracks.every((x) => x.id)) {
+      return [...tracks.slice(0, 15), ...extra.slice(0, 20).map(toTrack)];
+    }
+    // Fallback: songs from artist's albums
+    const d = await request("getArtist", { id: artistId });
+    const firstAlbums = list(d.artist?.album).slice(0, 4);
+    const albumPages = await Promise.all(firstAlbums.map((a) => request("getAlbum", { id: a.id }).catch(() => null)));
+    return dedupeTracks(albumPages.flatMap((p) => list(p?.album?.song)), 30);
+  }
+  if (s.startsWith(GENRE_PREFIX)) {
+    const genre = decodeURIComponent(s.slice(GENRE_PREFIX.length));
+    const d = await request("getSongsByGenre", { genre, count: 80, offset: Math.floor(Math.random() * 5) * 20 });
+    return dedupeTracks(shuffleArray(list(d.songsByGenre?.song)), 30);
+  }
+  if (s.startsWith(TRACK_PREFIX)) {
+    const trackId = decodeURIComponent(s.slice(TRACK_PREFIX.length));
+    const sim = await optionalRequest("getSimilarSongs2", { id: trackId, count: 40 });
+    return dedupeTracks(list(sim?.similarSongs2?.song), 30);
+  }
+  if (internetId(s) !== null) {
+    const st = await findInternetStation(s);
+    if (!st) return [];
+    return [{ id: String(s), name: st.name || "Radio", artists: [], album: { id: String(s), name: t("Radio", "网络电台") }, duration: 0 }];
+  }
+  return stationNext({ id: RADIO_SHUFFLE });
+}
+
+export async function streamForStation({ id }) {
+  const s = String(id || "");
+  if (internetId(s) !== null) {
+    const st = await findInternetStation(s);
+    if (!st || !st.streamUrl) return null;
+    return st;
+  }
+  // Non-internet radio tracks shouldn't arrive here (stationNext expands them to real song IDs).
+  return null;
+}

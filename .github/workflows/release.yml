@@ -1,0 +1,43 @@
+name: release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - name: Package plugin zip (flat root)
+        run: |
+          mkdir -p build/pkg/locales
+          cp plugin.json index.js icon.png README.md LICENSE build/pkg/
+          cp locales/*.json build/pkg/locales/
+          cd build/pkg && zip -r ../../navidrome-plus.zip .
+          cd ../.. && unzip -l navidrome-plus.zip
+      - name: Publish release on tag
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 -c "import json; p=json.load(open('plugin.json')); assert p['version']=='$VERSION', f'plugin.json version {p[\"version\"]} != tag $VERSION'"
+          gh release create "$GITHUB_REF_NAME" navidrome-plus.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Navidrome Plus $GITHUB_REF_NAME" \
+            --generate-notes

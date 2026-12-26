@@ -1,0 +1,23 @@
+{
+  "name": "mygo-music-navidrome-plus",
+  "version": "1.0.0",
+  "description": "Feature-rich Navidrome / OpenSubsonic plugin for MyGo Music",
+  "type": "module",
+  "private": false,
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "npm run build && node --check index.js",
+    "test": "node --test test/*.test.js",
+    "test:live": "node scripts/test-live.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true
+  }
+}
