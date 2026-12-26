@@ -1,7 +1,7 @@
 {
   "id": "navidrome-plus",
   "name": "Navidrome Plus",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "minAppVersion": "0.1.20",
   "main": "index.js",
   "icon": "icon.png",
@@ -77,10 +77,6 @@
     {
       "title": "Favorite albums",
       "builtin": "savedAlbums"
-    },
-    {
-      "title": "Radio & Mixes",
-      "builtin": "stations"
     },
     {
       "title": "Random mix",

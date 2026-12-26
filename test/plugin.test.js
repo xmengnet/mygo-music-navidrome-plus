@@ -285,9 +285,9 @@ test("playlists CRUD, fixed liked playlist, remove and move by index", async () 
   setupSettings();
   playlists = [{ id: "pl1", name: "我的收藏", owner: "liyp", songCount: 4, comment: "demo list", entry: ["s1", "s2", "s1", "s3"] }];
   const pls = await plugin.playlists();
-  assert.equal(pls[0].fixed, true);
-  assert.equal(pls[1].mine, true);
-  assert.equal(pls[1].saved, true);
+  assert.equal(pls.length, 1, "playlists() must ONLY contain real playlists from server");
+  assert.equal(pls[0].name, "我的收藏");
+  assert.equal(pls[0].mine, true);
 
   const detail = await plugin.playlist({ id: "pl1" });
   assert.equal(detail.tracks.length, 4);
@@ -371,20 +371,6 @@ test("browse pages return valid Browse shapes and home first section has tracks"
   assert.ok(ar.tracks.length >= 1);
 });
 
-test("stations and stationNext work for built-in radios and internet radio stream", async () => {
-  setupSettings();
-  const st = await plugin.stations();
-  assert.ok(st.length >= 4);
-  const next = await plugin.stationNext({ id: st[1].id });
-  assert.ok(next.length > 0);
-
-  const netSt = st.find((s) => s.name === "测试电台");
-  assert.ok(netSt);
-  const stream = await plugin.stream({ id: netSt.id, quality: "high" });
-  assert.equal(stream.url, "https://radio.example.com/stream.mp3");
-  assert.equal(stream.type, "mp3");
-});
-
 test("browse caching avoids repeat network requests and invalidates on playlist writes", async () => {
   setupSettings();
   await plugin.browse({ page: "albums" });
@@ -403,7 +389,7 @@ test("browse caching avoids repeat network requests and invalidates on playlist 
   assert.ok(requests.filter((r) => r.method.includes("getPlaylists")).length - beforePlaylistReqs >= 2, "createPlaylist invalidates playlists cache");
 });
 
-test("exclusive Navidrome pages (Hi-Res, Stats, Smart Playlists) and single-flight login", async () => {
+test("exclusive Navidrome pages (Hi-Res, Stats) and single-flight login", async () => {
   setupSettings();
   playlists.push({ id: "smart_pl_fixed", name: "智能固定测试", owner: "liyp", songCount: 2, entry: ["s1"], rules: { all: [{ gt: { playcount: 3 } }] } });
   loginCount = 0;
@@ -428,19 +414,11 @@ test("exclusive Navidrome pages (Hi-Res, Stats, Smart Playlists) and single-flig
   settingsStore.set("password", "secret");
 
   const plPage = await plugin.browse({ page: "playlists-page" });
-  const smartSec = plPage.sections.find((s) => s.title === "智能歌单" || s.title === "Smart Playlists");
-  assert.ok(smartSec, "smart playlists section should be present");
-  const detail = await plugin.playlist({ id: "pl1" });
-  const smartDetail = await plugin.playlist({ id: "smart_pl_fixed" });
-  assert.ok(smartDetail.description.includes("Smart") || smartDetail.description.includes("智能"));
+  assert.ok(plPage.sections.some((sec) => sec.playlists && sec.playlists.length > 0));
 
-  // Genre & decade radio stations exist and next batch uses genre/year filters
-  const sts = await plugin.stations();
-  const gr = sts.find((x) => x.id.includes(":genre:"));
-  assert.ok(gr);
-  const gTracks = await plugin.stationNext({ id: gr.id });
-  assert.ok(Array.isArray(gTracks));
-  assert.ok(requests.some((r) => r.query.genre && r.query.genre === "流行"));
+  // Plugin must NOT export stations (sidebar radio page removed)
+  assert.equal(plugin.stations, undefined);
+  assert.equal(plugin.stationNext, undefined);
 
   // Cache hit: second call to stats within TTL shouldn't re-fetch native data
   const beforeReqs = requests.length;
@@ -448,40 +426,22 @@ test("exclusive Navidrome pages (Hi-Res, Stats, Smart Playlists) and single-flig
   assert.equal(requests.length, beforeReqs, "second stats browse should hit cache");
 });
 
-test("createPlaylist supports Smart Playlist templates & custom year ranges via native API", async () => {
+test("manifest navigation has no Radio/Playlists-smart items and createPlaylist only creates normal playlists", async () => {
   setupSettings();
+  const manifest = JSON.parse(await readFile(new URL("../plugin.json", import.meta.url), "utf8"));
+  assert.equal(manifest.navigation.some((n) => n.builtin === "stations"), false);
+
   playlists = [{ id: "pl1", name: "普通歌单", owner: "liyp", songCount: 1, entry: ["s1"] }];
-
-  // Template keyword (unplayed) creates a real smart playlist via POST /api/playlist
   const created = await plugin.createPlaylist({ name: "unplayed" });
-  assert.ok(created.id.startsWith("sp_new_"), "should return native smart playlist id");
-  assert.equal(created.name, "冷门宝藏");
+  assert.ok(created.id.startsWith("pl"), "createPlaylist always creates a normal server playlist");
   const stored = playlists.find((p) => p.id === created.id);
-  assert.equal(stored.rules.all[0].is.playcount, 0);
+  assert.equal(stored.rules, undefined);
+  assert.equal(stored.name, "unplayed");
 
-  // Custom year range 1985-1995
-  const yr = await plugin.createPlaylist({ name: "1985-1995" });
-  const yrStored = playlists.find((p) => p.id === yr.id);
-  assert.deepEqual(yrStored.rules.all[0].inTheRange.year, [1985, 1995]);
-
-  // Normal name still creates a normal Subsonic playlist (no rules)
-  const normal = await plugin.createPlaylist({ name: "我的日常跑步" });
-  assert.ok(normal.id.startsWith("pl"), "normal playlist goes through Subsonic createPlaylist");
-  const nStored = playlists.find((p) => p.id === normal.id);
-  assert.equal(nStored.rules, undefined);
-
-  // Adding tracks to a smart playlist should throw a friendly unavailable error
-  await assert.rejects(() => plugin.addToPlaylist({ id: created.id, trackIds: ["s1"] }), (e) => e.code === "unavailable");
-
-  // Smart guide and template preview pages render cleanly
-  const guide = await plugin.browse({ page: "smart-guide" });
-  assert.ok(guide.sections[0].links.length >= 8);
-  const prev = await plugin.browse({ page: "smart-preview:80s" });
-  assert.ok(Array.isArray(prev.sections[0].tracks));
-
-  // Radio naming no longer claims to be server broadcast stations
-  const sts = await plugin.stations();
-  assert.ok(sts.some((st) => st.description.includes("曲库随机")));
+  // Playlists listing matches exact server playlists (no extra virtual "Liked Songs")
+  const list = await plugin.playlists();
+  assert.equal(list.length, playlists.length);
+  assert.ok(!list.some((p) => p.fixed));
 });
 
 test.after(() => {

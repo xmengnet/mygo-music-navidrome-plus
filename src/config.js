@@ -3,7 +3,6 @@
 export const CLIENT_NAME = "mygo-music-navidrome-plus";
 export const API_VERSION = "1.16.1";
 export const PAGE_SIZE = 50;
-export const LIKED_PLAYLIST_ID = "navidrome-plus:liked";
 
 export function fail(code, message) {
   const err = new Error(message || "");

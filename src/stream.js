@@ -3,7 +3,6 @@
 
 import { fail, t } from "./config.js";
 import { buildUrl, request } from "./subsonic.js";
-import { streamForStation } from "./radio.js";
 
 export function normalizeQuality(q) {
   const s = String(q || "").toLowerCase();
@@ -45,14 +44,6 @@ function parseReplayGain(song) {
 }
 
 export async function stream({ id, quality = "high" }) {
-  const stStation = await streamForStation({ id });
-  if (stStation) {
-    const u = new URL(stStation.streamUrl);
-    const path = u.pathname.toLowerCase();
-    const type = /\.ogg$/.test(path) ? "ogg" : /\.aac$/.test(path) ? "aac" : /\.flac$/.test(path) ? "flac" : "mp3";
-    return { url: stStation.streamUrl, type, quality: "high" };
-  }
-
   const songRes = await request("getSong", { id }).catch(() => null);
   const song = songRes?.song;
   if (!song || song.missing) {

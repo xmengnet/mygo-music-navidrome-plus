@@ -2,11 +2,9 @@
 // All pages are served from a bounded in-memory TTL cache to avoid redundant requests and flicker.
 
 import { PAGE_SIZE, cached, list, t } from "./config.js";
-import { stationNext } from "./radio.js";
-import { previewSmartTemplate, smartGuidePage } from "./smart.js";
 import { toAlbum, toArtist, toTrack } from "./mappers.js";
 import { fetchPlaylists, getLikedArtistIds } from "./playlists.js";
-import { fetchNativePlaylistsMeta, hiresTracks, losslessFlacTracks, libraryOverview, recentSongPlays, topArtistsBySize, topSongsByPlays, unplayedGems } from "./navidrome.js";
+import { hiresTracks, losslessFlacTracks, libraryOverview, recentSongPlays, topArtistsBySize, topSongsByPlays, unplayedGems } from "./navidrome.js";
 import { avatarUrl, coverUrl, optionalRequest, request } from "./subsonic.js";
 
 function pageLinks(offset, hasMore, prefix) {
@@ -223,15 +221,12 @@ async function buildBrowse(page) {
   }
 
   if (page === "playlists-page") {
-    const [all, metaMap] = await Promise.all([fetchPlaylists(), fetchNativePlaylistsMeta().catch(() => null)]);
-    const smart = metaMap ? all.filter((p) => metaMap.get(String(p.id))?.isSmart) : [];
-    const smartIds = new Set(smart.map((p) => String(p.id)));
-    const mine = all.filter((p) => p.mine && !smartIds.has(String(p.id)));
-    const others = all.filter((p) => !p.mine && !smartIds.has(String(p.id)));
+    const all = await fetchPlaylists();
+    const mine = all.filter((p) => p.mine);
+    const others = all.filter((p) => !p.mine);
     return {
       title: t("Playlists", "歌单"),
       sections: [
-        ...(smart.length ? [{ title: t("Smart Playlists", "智能歌单"), playlists: smart, morePage: "smart-guide" }] : [{ title: t("Smart Playlists", "智能歌单"), morePage: "smart-guide", empty: t("Create automatic rule-based playlists", "创建由规则自动更新的智能歌单") }]),
         { title: t("My Playlists", "我的歌单"), playlists: mine, empty: t("No playlists created yet.", "还没有创建歌单。") },
         ...(others.length ? [{ title: t("Other Playlists", "其他歌单"), playlists: others }] : []),
       ],
@@ -321,13 +316,6 @@ async function buildBrowse(page) {
         ...(links.length ? [{ links }] : []),
       ],
     };
-  }
-
-  if (page === "smart-guide") {
-    return smartGuidePage();
-  }
-  if (page.startsWith("smart-preview:")) {
-    return previewSmartTemplate(page.slice("smart-preview:".length));
   }
 
   if (page === "discover") {
