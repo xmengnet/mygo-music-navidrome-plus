@@ -163,8 +163,7 @@ export function fetchNativePlaylistsMeta() {
 // Translate common Navidrome smart playlist rule conditions into human-readable text.
 function describeCondition(cond) {
   if (!cond || typeof cond !== "object") return "";
-  const keys = Object.keys(cond);
-  const k = keys[0];
+  const k = Object.keys(cond)[0];
   const val = cond[k];
   if (!val || typeof val !== "object") return "";
   const [field, expected] = Object.entries(val)[0] || [];
@@ -173,9 +172,12 @@ function describeCondition(cond) {
     albumplaycount: t("Album plays", "专辑播放次数"), year: t("Year", "年份"), genre: t("Genre", "流派"),
     artist: t("Artist", "艺人"), albumartist: t("Album artist", "专辑艺人"), lastplayed: t("Last played", "最近播放"),
     dateloved: t("Date liked", "收藏日期"), bpm: t("BPM", "节奏"), duration: t("Duration", "时长"),
+    bitdepth: t("Bit depth", "位深"), dateadded: t("Date added", "入库日期"),
   };
-  const ops = { is: "=", isnot: "≠", gt: ">", lt: "<", contains: t("contains", "包含"), notcontains: t("not contains", "不含") };
-  const fname = fieldNames[field] || field || "";
+  const ops = { is: "=", isnot: "≠", gt: ">", lt: "<", contains: t("contains", "包含"), notcontains: t("not contains", "不含"), inTheLast: t("in last (days):", "最近天数:"), inTheRange: t("range:", "区间:") };
+  const fname = fieldNames[String(field).toLowerCase()] || field || "";
+  if (k === "inTheRange" && Array.isArray(expected)) return `${fname} ${expected[0]}–${expected[1]}`;
+  if (k === "inTheLast") return `${t("In the last", "最近")} ${expected} ${t("days", "天")}`;
   const op = ops[k] || k;
   let valText = String(expected);
   if (expected === true) valText = "✓";
@@ -195,9 +197,12 @@ export function describeSmartRules(rules) {
     if (conds.length) parts.push(`${t("Match any", "满足任一")}: ${conds.join("，")}`);
   }
   if (rules.sort) {
-    const s = String(rules.sort);
-    const dir = s.startsWith("-") ? t("descending", "降序") : t("ascending", "升序");
-    parts.push(`${t("Sort by", "排序")} ${s.slice(1)} (${dir})`);
+    const rawSort = String(rules.sort);
+    const s = rawSort.replace(/^[+-]/, "");
+    const hasDir = rawSort.startsWith("-");
+    parts.push(s === "random"
+      ? t("Shuffled", "随机排序")
+      : `${t("Sort by", "排序")} ${s}${hasDir ? ` (${t("descending", "降序")})` : ""}`);
   }
   if (rules.limit) parts.push(`${t("Limit", "上限")} ${rules.limit} ${t("songs", "首")}`);
   return parts.join(" · ");

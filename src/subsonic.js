@@ -177,4 +177,57 @@ export function withStarredCache(force = false) {
   return request("getStarred2").then((d) => d.starred2 || {});
 }
 
+// Native POST helper (e.g. POST /api/playlist to create Smart Playlists like Feishin does).
+export async function nativePost(path, body) {
+  const cfg = getConfig();
+  if (!cfg.username || !cfg.password) return null;
+  const sessionKey = `${cfg.server}\n${cfg.username}\n${cfg.password}`;
+  async function doLogin() {
+    if (loginInFlight && loginInFlight.key === sessionKey) return loginInFlight.promise;
+    const promise = (async () => {
+      try {
+        const response = await fetchTimeout(`${cfg.server}/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify({ username: cfg.username, password: cfg.password }),
+        }, 15000);
+        if (!response.ok) return null;
+        const data = await response.json().catch(() => null);
+        if (!data || !data.token) return null;
+        nativeSession = { key: sessionKey, token: data.token };
+        return nativeSession;
+      } catch {
+        return null;
+      }
+    })();
+    loginInFlight = { key: sessionKey, promise };
+    try {
+      return await promise;
+    } finally {
+      if (loginInFlight && loginInFlight.promise === promise) loginInFlight = null;
+    }
+  }
+  let session = nativeSession && nativeSession.key === sessionKey ? nativeSession : await doLogin();
+  if (!session) return null;
+  const url = `${cfg.server}${path}`;
+  async function call(s) {
+    return fetchTimeout(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json", "X-ND-Authorization": `Bearer ${s.token}` },
+      body: JSON.stringify(body),
+    }, 25000);
+  }
+  let response = await call(session);
+  if (response.status === 401) {
+    session = await doLogin();
+    if (!session) return null;
+    response = await call(session);
+  }
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw fail("unavailable", t(`Failed to create playlist (HTTP ${response.status}) ${text.slice(0, 120)}`, `创建歌单失败（HTTP ${response.status}）${text.slice(0, 120)}`));
+  }
+  return response.json().catch(() => ({}));
+}
+
 export { list };

@@ -4,18 +4,33 @@ import { LIKED_PLAYLIST_ID, PAGE_SIZE, cached, fail, invalidate, list, setting, 
 import { toAlbum, toPlaylist, toTrack } from "./mappers.js";
 import { request } from "./subsonic.js";
 import { describeSmartRules, fetchNativePlaylistsMeta } from "./navidrome.js";
+import { matchSmartTemplate, createSmartPlaylistByRules } from "./smart.js";
 
-function mergePlaylistMeta(pl, metaMap) {
+function mergePlaylistMeta(pl, metaMap, readonlyFlag) {
   const extra = metaMap ? metaMap.get(String(pl.id)) : null;
-  if (!extra) return pl;
-  const notes = [];
-  if (extra.isSmart) notes.push(t("Smart playlist (auto-updated)", "智能歌单（自动更新）"));
-  const ruleText = describeSmartRules(extra.rules);
-  if (ruleText) notes.push(ruleText);
-  if (notes.length) pl.description = [pl.description, ...notes].filter(Boolean).join(" · ");
+  const isSmart = Boolean(readonlyFlag) || Boolean(extra && extra.isSmart);
+  if (isSmart) {
+    // Smart playlists often report songCount=0 on Subsonic listing; omit rather than showing "0".
+    if (pl.trackCount === 0) delete pl.trackCount;
+    const notes = [t("Smart playlist (auto-updated by rules)", "智能歌单（按规则自动更新）")];
+    const ruleText = extra ? describeSmartRules(extra.rules) : "";
+    if (ruleText) notes.push(ruleText);
+    const existing = String(pl.description || "");
+    if (!existing.includes("Smart Playlist") && !existing.includes("智能歌单")) {
+      pl.description = [...notes, existing].filter(Boolean).join(" · ");
+    } else {
+      // Comment already carries the rule summary from creation; show concise label plus original comment once.
+      const cleanComment = existing.replace(/^Smart Playlist · |^智能歌单 · /, "");
+      pl.description = [...notes.slice(0, 1), cleanComment].filter(Boolean).join(" · ");
+    }
+    return pl;
+  }
+  if (extra) {
+    const ruleText = describeSmartRules(extra.rules);
+    if (ruleText) pl.description = [pl.description, ruleText].filter(Boolean).join(" · ");
+  }
   return pl;
 }
-
 let usernameCache = "";
 export async function currentUsername() {
   const u = setting("username").trim();
@@ -35,7 +50,7 @@ export function fetchPlaylists() {
       request("getPlaylists"),
       fetchNativePlaylistsMeta().catch(() => null),
     ]);
-    return list(data.playlists?.playlist).map((p) => mergePlaylistMeta(toPlaylist(p, me), metaMap));
+    return list(data.playlists?.playlist).map((p) => mergePlaylistMeta(toPlaylist(p, me), metaMap, p.readonly));
   });
 }
 
@@ -48,7 +63,7 @@ export function fetchPlaylistEntries(id) {
     const p = data.playlist;
     if (!p) throw fail("unavailable", t("Playlist not found or inaccessible.", "歌单不存在或无权访问。"));
     const me = await currentUsername();
-    return { meta: mergePlaylistMeta(toPlaylist(p, me), metaMap), songs: list(p.entry) };
+    return { meta: mergePlaylistMeta(toPlaylist(p, me), metaMap, p.readonly), songs: list(p.entry) };
   });
 }
 
@@ -90,6 +105,19 @@ export async function getPlaylist({ id }) {
 
 export async function createPlaylist({ name }) {
   const clean = String(name || "").trim() || t("New Playlist", "新建歌单");
+  const smartMatch = matchSmartTemplate(clean);
+  if (smartMatch) {
+    const createdId = await createSmartPlaylistByRules(smartMatch.name, smartMatch.rules);
+    // Navidrome evaluates new smart playlist rules asynchronously; retry briefly until tracks materialize.
+    let detail = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      invalidate(`playlists:entries:${createdId}`);
+      detail = await getPlaylist({ id: createdId });
+      if (detail.tracks && detail.tracks.length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+    return detail || { id: createdId, name: smartMatch.name, tracks: [] };
+  }
   const res = await request("createPlaylist", { name: clean });
   invalidatePlaylists();
   if (res.playlist) {
@@ -113,11 +141,23 @@ export async function deletePlaylist({ id }) {
   invalidatePlaylists(id);
 }
 
+async function assertEditablePlaylist(id) {
+  try {
+    const metaMap = await fetchNativePlaylistsMeta().catch(() => null);
+    if (metaMap && metaMap.get(String(id))?.isSmart) {
+      throw fail("unavailable", t("Smart playlists are updated automatically by their rules; add/remove is not supported.", "智能歌单由规则自动更新，不支持手动添加或移除歌曲。"));
+    }
+  } catch (e) {
+    if (e && e.code) throw e;
+  }
+}
+
 export async function addToPlaylist({ id, trackIds }) {
   if (id === LIKED_PLAYLIST_ID) {
     for (const tid of list(trackIds)) await like({ id: tid, on: true });
     return;
   }
+  await assertEditablePlaylist(id);
   const ids = list(trackIds).map(String).filter(Boolean);
   for (let i = 0; i < ids.length; i += 200) {
     await request("updatePlaylist", { playlistId: id, songIdToAdd: ids.slice(i, i + 200) });
@@ -130,6 +170,7 @@ export async function removeFromPlaylist({ id, trackIds }) {
     for (const tid of list(trackIds)) await like({ id: tid, on: false });
     return;
   }
+  await assertEditablePlaylist(id);
   const { songs } = await fetchPlaylistEntries(id);
   const wanted = new Set(list(trackIds).map(String));
   // Remove the requested song IDs (all matching positions, same as removing a song from a playlist).
@@ -149,6 +190,7 @@ export async function removeFromPlaylist({ id, trackIds }) {
 
 // Move a playlist track by reordering the full entry list via createPlaylist(playlistId, songId...).
 export async function movePlaylistTrack({ id, from, to }) {
+  await assertEditablePlaylist(id);
   const { songs } = await fetchPlaylistEntries(id);
   const n = songs.length;
   const f = Number(from);
@@ -186,7 +228,7 @@ export async function isLiked({ ids } = {}) {
   return out;
 }
 
-function invalidatePlaylists(id) {
+export function invalidatePlaylists(id) {
   invalidate("playlists");
   if (id) invalidate(`playlists:entries:${id}`);
   invalidate("page:");

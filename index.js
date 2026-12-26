@@ -224,6 +224,59 @@ ${cfg.password}`;
   if (data === null) return null;
   return { data, total: Number(response.headers.get("x-total-count")) || void 0 };
 }
+async function nativePost(path, body) {
+  const cfg = getConfig();
+  if (!cfg.username || !cfg.password) return null;
+  const sessionKey = `${cfg.server}
+${cfg.username}
+${cfg.password}`;
+  async function doLogin() {
+    if (loginInFlight && loginInFlight.key === sessionKey) return loginInFlight.promise;
+    const promise = (async () => {
+      try {
+        const response2 = await fetchTimeout(`${cfg.server}/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify({ username: cfg.username, password: cfg.password })
+        }, 15e3);
+        if (!response2.ok) return null;
+        const data = await response2.json().catch(() => null);
+        if (!data || !data.token) return null;
+        nativeSession = { key: sessionKey, token: data.token };
+        return nativeSession;
+      } catch {
+        return null;
+      }
+    })();
+    loginInFlight = { key: sessionKey, promise };
+    try {
+      return await promise;
+    } finally {
+      if (loginInFlight && loginInFlight.promise === promise) loginInFlight = null;
+    }
+  }
+  let session = nativeSession && nativeSession.key === sessionKey ? nativeSession : await doLogin();
+  if (!session) return null;
+  const url = `${cfg.server}${path}`;
+  async function call(s) {
+    return fetchTimeout(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json", "X-ND-Authorization": `Bearer ${s.token}` },
+      body: JSON.stringify(body)
+    }, 25e3);
+  }
+  let response = await call(session);
+  if (response.status === 401) {
+    session = await doLogin();
+    if (!session) return null;
+    response = await call(session);
+  }
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw fail("unavailable", t(`Failed to create playlist (HTTP ${response.status}) ${text.slice(0, 120)}`, `\u521B\u5EFA\u6B4C\u5355\u5931\u8D25\uFF08HTTP ${response.status}\uFF09${text.slice(0, 120)}`));
+  }
+  return response.json().catch(() => ({}));
+}
 
 // src/mappers.js
 function str(v) {
@@ -360,18 +413,18 @@ async function stations() {
   const topGenres = list(genres?.genres?.genre).filter((g) => g.value).sort((a, b) => (b.songCount || 0) - (a.songCount || 0)).slice(0, 3);
   const genreRadios = topGenres.map((g) => ({
     id: genreRadioId(g.value),
-    name: `${g.value} \xB7 ${t("Radio", "\u7535\u53F0")}`,
-    description: g.songCount ? `${g.songCount} ${t("songs in this genre", "\u9996\u8BE5\u6D41\u6D3E\u6B4C\u66F2\u968F\u673A\u6F2B\u6E38")}` : t("Genre radio", "\u6D41\u6D3E\u7535\u53F0")
+    name: `${g.value} \xB7 ${t("Shuffle", "\u968F\u673A\u6F2B\u6E38")}`,
+    description: g.songCount ? `${t("Library mix \xB7", "\u66F2\u5E93\u968F\u673A\u9009\u66F2 \xB7")} ${g.songCount} ${t("tracks", "\u9996\u8BE5\u6D41\u6D3E\u6B4C\u66F2")}` : t("Random picks from this genre", "\u8BE5\u6D41\u6D3E\u968F\u673A\u9009\u66F2")
   }));
   const decadeRadios = [2010, 2e3].map((y) => ({
     id: `${DECADE_PREFIX}${y}`,
-    name: `${y}s \xB7 ${t("Radio", "\u5E74\u4EE3\u7535\u53F0")}`,
-    description: `${y} - ${y + 9}`
+    name: `${y}s \xB7 ${t("Shuffle", "\u5E74\u4EE3\u968F\u673A")}`,
+    description: `${t("Library mix", "\u66F2\u5E93\u968F\u673A\u9009\u66F2")} \xB7 ${y}-${y + 9}`
   }));
   return [
-    { id: RADIO_DAILY, name: t("Daily Mix", "\u6BCF\u65E5\u63A8\u8350"), description: t("A fresh mix from your library and favourites", "\u6839\u636E\u66F2\u5E93\u4E0E\u6536\u85CF\u4E3A\u4F60\u6BCF\u65E5\u6DF7\u97F3\u63A8\u8350") },
-    { id: RADIO_SHUFFLE, name: t("Library Radio", "\u66F2\u5E93\u6F2B\u6E38\u7535\u53F0"), description: t("Endless shuffle from your whole library, avoiding recent repeats", "\u5168\u66F2\u5E93\u968F\u673A\u64AD\u653E\u5E76\u5C3D\u91CF\u907F\u514D\u91CD\u590D") },
-    { id: RADIO_STARRED, name: t("Favourites Radio", "\u6536\u85CF\u6B4C\u66F2\u7535\u53F0"), description: t("Your liked songs mixed with similar tracks", "\u4F60\u7684\u6536\u85CF\u6B4C\u66F2\u6DF7\u5408\u76F8\u4F3C\u63A8\u8350") },
+    { id: RADIO_DAILY, name: t("Daily Mix", "\u6BCF\u65E5\u63A8\u8350"), description: t("Library mix \xB7 picked daily from favourites and your library", "\u66F2\u5E93\u6BCF\u65E5\u6DF7\u97F3 \xB7 \u6BCF\u5929\u6839\u636E\u4F60\u7684\u559C\u597D\u66F4\u65B0") },
+    { id: RADIO_SHUFFLE, name: t("Library Shuffle", "\u66F2\u5E93\u968F\u673A\u6F2B\u6E38"), description: t("Library mix \xB7 endless shuffle from all tracks, avoiding recent repeats", "\u66F2\u5E93\u968F\u673A\u9009\u66F2 \xB7 \u5168\u66F2\u5E93\u65E0\u9650\u968F\u673A\u64AD\u653E\u5E76\u5C3D\u91CF\u907F\u514D\u91CD\u590D") },
+    { id: RADIO_STARRED, name: t("Liked Mix", "\u6536\u85CF\u6B4C\u66F2\u6F2B\u6E38"), description: t("Library mix \xB7 your liked songs mixed with similar tracks", "\u66F2\u5E93\u968F\u673A\u9009\u66F2 \xB7 \u4F60\u7684\u6536\u85CF\u6DF7\u5408\u76F8\u4F3C\u6B4C\u66F2\u63A8\u8350") },
     ...genreRadios,
     ...decadeRadios,
     ...net
@@ -622,8 +675,7 @@ function fetchNativePlaylistsMeta() {
 }
 function describeCondition(cond) {
   if (!cond || typeof cond !== "object") return "";
-  const keys = Object.keys(cond);
-  const k = keys[0];
+  const k = Object.keys(cond)[0];
   const val = cond[k];
   if (!val || typeof val !== "object") return "";
   const [field, expected] = Object.entries(val)[0] || [];
@@ -639,10 +691,14 @@ function describeCondition(cond) {
     lastplayed: t("Last played", "\u6700\u8FD1\u64AD\u653E"),
     dateloved: t("Date liked", "\u6536\u85CF\u65E5\u671F"),
     bpm: t("BPM", "\u8282\u594F"),
-    duration: t("Duration", "\u65F6\u957F")
+    duration: t("Duration", "\u65F6\u957F"),
+    bitdepth: t("Bit depth", "\u4F4D\u6DF1"),
+    dateadded: t("Date added", "\u5165\u5E93\u65E5\u671F")
   };
-  const ops = { is: "=", isnot: "\u2260", gt: ">", lt: "<", contains: t("contains", "\u5305\u542B"), notcontains: t("not contains", "\u4E0D\u542B") };
-  const fname = fieldNames[field] || field || "";
+  const ops = { is: "=", isnot: "\u2260", gt: ">", lt: "<", contains: t("contains", "\u5305\u542B"), notcontains: t("not contains", "\u4E0D\u542B"), inTheLast: t("in last (days):", "\u6700\u8FD1\u5929\u6570:"), inTheRange: t("range:", "\u533A\u95F4:") };
+  const fname = fieldNames[String(field).toLowerCase()] || field || "";
+  if (k === "inTheRange" && Array.isArray(expected)) return `${fname} ${expected[0]}\u2013${expected[1]}`;
+  if (k === "inTheLast") return `${t("In the last", "\u6700\u8FD1")} ${expected} ${t("days", "\u5929")}`;
   const op = ops[k] || k;
   let valText = String(expected);
   if (expected === true) valText = "\u2713";
@@ -661,23 +717,37 @@ function describeSmartRules(rules) {
     if (conds.length) parts.push(`${t("Match any", "\u6EE1\u8DB3\u4EFB\u4E00")}: ${conds.join("\uFF0C")}`);
   }
   if (rules.sort) {
-    const s = String(rules.sort);
-    const dir = s.startsWith("-") ? t("descending", "\u964D\u5E8F") : t("ascending", "\u5347\u5E8F");
-    parts.push(`${t("Sort by", "\u6392\u5E8F")} ${s.slice(1)} (${dir})`);
+    const rawSort = String(rules.sort);
+    const s = rawSort.replace(/^[+-]/, "");
+    const hasDir = rawSort.startsWith("-");
+    parts.push(s === "random" ? t("Shuffled", "\u968F\u673A\u6392\u5E8F") : `${t("Sort by", "\u6392\u5E8F")} ${s}${hasDir ? ` (${t("descending", "\u964D\u5E8F")})` : ""}`);
   }
   if (rules.limit) parts.push(`${t("Limit", "\u4E0A\u9650")} ${rules.limit} ${t("songs", "\u9996")}`);
   return parts.join(" \xB7 ");
 }
 
 // src/playlists.js
-function mergePlaylistMeta(pl, metaMap) {
+function mergePlaylistMeta(pl, metaMap, readonlyFlag) {
   const extra = metaMap ? metaMap.get(String(pl.id)) : null;
-  if (!extra) return pl;
-  const notes = [];
-  if (extra.isSmart) notes.push(t("Smart playlist (auto-updated)", "\u667A\u80FD\u6B4C\u5355\uFF08\u81EA\u52A8\u66F4\u65B0\uFF09"));
-  const ruleText = describeSmartRules(extra.rules);
-  if (ruleText) notes.push(ruleText);
-  if (notes.length) pl.description = [pl.description, ...notes].filter(Boolean).join(" \xB7 ");
+  const isSmart = Boolean(readonlyFlag) || Boolean(extra && extra.isSmart);
+  if (isSmart) {
+    if (pl.trackCount === 0) delete pl.trackCount;
+    const notes = [t("Smart playlist (auto-updated by rules)", "\u667A\u80FD\u6B4C\u5355\uFF08\u6309\u89C4\u5219\u81EA\u52A8\u66F4\u65B0\uFF09")];
+    const ruleText = extra ? describeSmartRules(extra.rules) : "";
+    if (ruleText) notes.push(ruleText);
+    const existing = String(pl.description || "");
+    if (!existing.includes("Smart Playlist") && !existing.includes("\u667A\u80FD\u6B4C\u5355")) {
+      pl.description = [...notes, existing].filter(Boolean).join(" \xB7 ");
+    } else {
+      const cleanComment = existing.replace(/^Smart Playlist · |^智能歌单 · /, "");
+      pl.description = [...notes.slice(0, 1), cleanComment].filter(Boolean).join(" \xB7 ");
+    }
+    return pl;
+  }
+  if (extra) {
+    const ruleText = describeSmartRules(extra.rules);
+    if (ruleText) pl.description = [pl.description, ruleText].filter(Boolean).join(" \xB7 ");
+  }
   return pl;
 }
 var usernameCache = "";
@@ -699,7 +769,7 @@ function fetchPlaylists() {
       request("getPlaylists"),
       fetchNativePlaylistsMeta().catch(() => null)
     ]);
-    return list(data.playlists?.playlist).map((p) => mergePlaylistMeta(toPlaylist(p, me), metaMap));
+    return list(data.playlists?.playlist).map((p) => mergePlaylistMeta(toPlaylist(p, me), metaMap, p.readonly));
   });
 }
 function fetchPlaylistEntries(id) {
@@ -711,7 +781,7 @@ function fetchPlaylistEntries(id) {
     const p = data.playlist;
     if (!p) throw fail("unavailable", t("Playlist not found or inaccessible.", "\u6B4C\u5355\u4E0D\u5B58\u5728\u6216\u65E0\u6743\u8BBF\u95EE\u3002"));
     const me = await currentUsername();
-    return { meta: mergePlaylistMeta(toPlaylist(p, me), metaMap), songs: list(p.entry) };
+    return { meta: mergePlaylistMeta(toPlaylist(p, me), metaMap, p.readonly), songs: list(p.entry) };
   });
 }
 async function getPlaylists() {
@@ -749,6 +819,18 @@ async function getPlaylist({ id }) {
 }
 async function createPlaylist({ name }) {
   const clean = String(name || "").trim() || t("New Playlist", "\u65B0\u5EFA\u6B4C\u5355");
+  const smartMatch = matchSmartTemplate(clean);
+  if (smartMatch) {
+    const createdId = await createSmartPlaylistByRules(smartMatch.name, smartMatch.rules);
+    let detail = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      invalidate(`playlists:entries:${createdId}`);
+      detail = await getPlaylist({ id: createdId });
+      if (detail.tracks && detail.tracks.length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+    return detail || { id: createdId, name: smartMatch.name, tracks: [] };
+  }
   const res = await request("createPlaylist", { name: clean });
   invalidatePlaylists();
   if (res.playlist) {
@@ -769,11 +851,22 @@ async function deletePlaylist({ id }) {
   await request("deletePlaylist", { id });
   invalidatePlaylists(id);
 }
+async function assertEditablePlaylist(id) {
+  try {
+    const metaMap = await fetchNativePlaylistsMeta().catch(() => null);
+    if (metaMap && metaMap.get(String(id))?.isSmart) {
+      throw fail("unavailable", t("Smart playlists are updated automatically by their rules; add/remove is not supported.", "\u667A\u80FD\u6B4C\u5355\u7531\u89C4\u5219\u81EA\u52A8\u66F4\u65B0\uFF0C\u4E0D\u652F\u6301\u624B\u52A8\u6DFB\u52A0\u6216\u79FB\u9664\u6B4C\u66F2\u3002"));
+    }
+  } catch (e) {
+    if (e && e.code) throw e;
+  }
+}
 async function addToPlaylist({ id, trackIds }) {
   if (id === LIKED_PLAYLIST_ID) {
     for (const tid of list(trackIds)) await like({ id: tid, on: true });
     return;
   }
+  await assertEditablePlaylist(id);
   const ids = list(trackIds).map(String).filter(Boolean);
   for (let i = 0; i < ids.length; i += 200) {
     await request("updatePlaylist", { playlistId: id, songIdToAdd: ids.slice(i, i + 200) });
@@ -785,6 +878,7 @@ async function removeFromPlaylist({ id, trackIds }) {
     for (const tid of list(trackIds)) await like({ id: tid, on: false });
     return;
   }
+  await assertEditablePlaylist(id);
   const { songs } = await fetchPlaylistEntries(id);
   const wanted = new Set(list(trackIds).map(String));
   const removeIndices = [];
@@ -800,6 +894,7 @@ async function removeFromPlaylist({ id, trackIds }) {
   invalidatePlaylists(id);
 }
 async function movePlaylistTrack({ id, from, to }) {
+  await assertEditablePlaylist(id);
   const { songs } = await fetchPlaylistEntries(id);
   const n = songs.length;
   const f = Number(from);
@@ -894,6 +989,199 @@ function played({ id }) {
 async function getLikedArtistIds() {
   const s = await starredData();
   return new Set(list(s.artist).map((a) => String(a.id)));
+}
+
+// src/smart.js
+var SMART_TEMPLATES = [
+  {
+    key: "unplayed",
+    title: t("Unplayed Treasures", "\u51B7\u95E8\u5B9D\u85CF"),
+    aliases: ["unplayed", "\u51B7\u95E8", "\u51B7\u95E8\u5B9D\u85CF", "\u672A\u64AD\u653E"],
+    desc: t("Tracks never played, shuffled (limit 100)", "\u4ECE\u672A\u64AD\u653E\u8FC7\u7684\u6B4C\u66F2\u968F\u673A\u6392\u5E8F\uFF08\u4E0A\u9650 100 \u9996\uFF09"),
+    rules: { all: [{ is: { playcount: 0 } }], sort: "random", limit: 100 }
+  },
+  {
+    key: "loved-underplayed",
+    title: t("Loved but Rarely Played", "\u559C\u6B22\u4F46\u5C11\u542C"),
+    aliases: ["underplayed", "\u559C\u6B22\u4F46\u5C11\u542C", "\u559C\u6B22\u672A\u542C"],
+    desc: t("Liked tracks with fewer than 3 plays (limit 100)", "\u5DF2\u559C\u6B22\u3001\u4F46\u64AD\u653E\u6B21\u6570\u5C11\u4E8E 3 \u6B21\u7684\u6B4C\u66F2\uFF08\u4E0A\u9650 100 \u9996\uFF09"),
+    rules: { all: [{ is: { loved: true } }, { lt: { playcount: 3 } }], sort: "-dateloved", limit: 100 }
+  },
+  {
+    key: "recently-added",
+    title: t("Recently Added Mix", "\u65B0\u5165\u5E93\u7CBE\u9009"),
+    aliases: ["recent", "\u6700\u8FD1\u6DFB\u52A0", "\u65B0\u5165\u5E93"],
+    desc: t("Tracks added in the last 30 days, shuffled (limit 100)", "\u6700\u8FD1 30 \u5929\u5165\u5E93\u7684\u6B4C\u66F2\u968F\u673A\u6392\u5E8F\uFF08\u4E0A\u9650 100 \u9996\uFF09"),
+    rules: { all: [{ inTheLast: { dateadded: 30 } }], sort: "random", limit: 100 }
+  },
+  {
+    key: "80s",
+    title: t("1980s Mix", "1980s \u5E74\u4EE3\u7CBE\u9009"),
+    aliases: ["80s", "1980s"],
+    desc: t("Songs from 1980\u20131989, shuffled (limit 100)", "1980\u20131989 \u5E74\u6B4C\u66F2\u968F\u673A\u6392\u5E8F\uFF08\u4E0A\u9650 100 \u9996\uFF09"),
+    rules: { all: [{ inTheRange: { year: [1980, 1989] } }], sort: "random", limit: 100 }
+  },
+  {
+    key: "90s",
+    title: t("1990s Mix", "1990s \u5E74\u4EE3\u7CBE\u9009"),
+    aliases: ["90s", "1990s"],
+    desc: t("Songs from 1990\u20131999, shuffled (limit 100)", "1990\u20131999 \u5E74\u6B4C\u66F2\u968F\u673A\u6392\u5E8F\uFF08\u4E0A\u9650 100 \u9996\uFF09"),
+    rules: { all: [{ inTheRange: { year: [1990, 1999] } }], sort: "random", limit: 100 }
+  },
+  {
+    key: "2000s",
+    title: t("2000s Mix", "2000s \u5E74\u4EE3\u7CBE\u9009"),
+    aliases: ["2000s"],
+    desc: t("Songs from 2000\u20132009, shuffled (limit 100)", "2000\u20132009 \u5E74\u6B4C\u66F2\u968F\u673A\u6392\u5E8F\uFF08\u4E0A\u9650 100 \u9996\uFF09"),
+    rules: { all: [{ inTheRange: { year: [2e3, 2009] } }], sort: "random", limit: 100 }
+  },
+  {
+    key: "2010s",
+    title: t("2010s Mix", "2010s \u5E74\u4EE3\u7CBE\u9009"),
+    aliases: ["2010s"],
+    desc: t("Songs from 2010\u20132019, shuffled (limit 100)", "2010\u20132019 \u5E74\u6B4C\u66F2\u968F\u673A\u6392\u5E8F\uFF08\u4E0A\u9650 100 \u9996\uFF09"),
+    rules: { all: [{ inTheRange: { year: [2010, 2019] } }], sort: "random", limit: 100 }
+  },
+  {
+    key: "hires-random",
+    title: t("Hi-Res Random Mix", "\u9AD8\u89E3\u6790\u968F\u673A\u7CBE\u9009"),
+    aliases: ["hires-random", "\u9AD8\u89E3\u6790\u968F\u673A", "hifi-random"],
+    desc: t("24-bit and higher tracks in random order (limit 100)", "24bit \u53CA\u4EE5\u4E0A\u9AD8\u89E3\u6790\u66F2\u76EE\u968F\u673A\u6392\u5E8F\uFF08\u4E0A\u9650 100 \u9996\uFF09"),
+    rules: { all: [{ gt: { bitdepth: 23 } }], sort: "random", limit: 100 }
+  }
+];
+function matchSmartTemplate(rawName) {
+  const raw = String(rawName || "").trim();
+  if (!raw) return null;
+  const m = /^(?:sp|智能)[:：]\s*(.+)$/i.exec(raw);
+  if (m) {
+    const arg = m[1].trim();
+    const lower2 = arg.toLowerCase();
+    const byKey = SMART_TEMPLATES.find(
+      (tpl) => tpl.key.toLowerCase() === lower2 || tpl.aliases.some((a) => a.toLowerCase() === lower2)
+    );
+    if (byKey) return { name: byKey.title, rules: byKey.rules, template: byKey };
+    const byRange2 = matchYearRange(arg);
+    if (byRange2) return byRange2;
+    return null;
+  }
+  const byRange = matchYearRange(raw);
+  if (byRange) return byRange;
+  const lower = raw.toLowerCase();
+  const exact = SMART_TEMPLATES.find(
+    (tpl) => tpl.key.toLowerCase() === lower || tpl.title.toLowerCase() === lower || tpl.aliases.some((a) => a.toLowerCase() === lower)
+  );
+  return exact ? { name: exact.title, rules: exact.rules, template: exact } : null;
+}
+function matchYearRange(text) {
+  const m = /^(\d{4})\s*[-~～—到]\s*(\d{4})$/.exec(text);
+  if (!m) return null;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if (a < 1900 || b > 2100 || a > b) return null;
+  return {
+    name: `${a}-${b} ${t("Mix", "\u7CBE\u9009")}`,
+    rules: { all: [{ inTheRange: { year: [a, b] } }], sort: "random", limit: 100 },
+    yearRange: [a, b]
+  };
+}
+function summarizeRules(rules) {
+  if (!rules) return "";
+  const parts = [];
+  for (const item of list(rules.all || rules.any)) {
+    const [op, obj] = Object.entries(item)[0] || [];
+    const [field, val] = Object.entries(obj || {})[0] || [];
+    if (!field) continue;
+    if (op === "isMissing" && val) parts.push(t(`${field} missing/unplayed`, `${field} \u672A\u64AD\u653E`));
+    else if (op === "is") parts.push(`${field} = ${val === true ? "\u2713" : val === false ? "\u2717" : val}`);
+    else if (op === "lt") parts.push(`${field} < ${val}`);
+    else if (op === "gt") parts.push(`${field} > ${val}`);
+    else if (op === "inTheLast") parts.push(t(`in last ${val} days`, `\u6700\u8FD1 ${val} \u5929`));
+    else if (op === "inTheRange" && Array.isArray(val)) parts.push(`${val[0]}\u2013${val[1]}`);
+  }
+  if (rules.limit) parts.push(t(`limit ${rules.limit}`, `\u4E0A\u9650 ${rules.limit} \u9996`));
+  return parts.join(" \xB7 ");
+}
+async function createSmartPlaylistByRules(name, rules) {
+  const res = await nativePost("/api/playlist", {
+    name: String(name || "Smart Playlist").trim(),
+    comment: `${t("Smart Playlist", "\u667A\u80FD\u6B4C\u5355")} \xB7 ${summarizeRules(rules)}`,
+    public: false,
+    rules
+  });
+  if (!res || !res.id) {
+    throw fail("unavailable", t("Could not create Smart Playlist (username & password login required).", "\u521B\u5EFA\u667A\u80FD\u6B4C\u5355\u5931\u8D25\uFF08\u9700\u8D26\u53F7\u5BC6\u7801\u767B\u5F55 Navidrome\uFF09\u3002"));
+  }
+  invalidatePlaylists();
+  return res.id;
+}
+async function previewSmartTemplate(key) {
+  const tpl = SMART_TEMPLATES.find((x) => x.key === key);
+  if (!tpl) throw fail("unavailable", t("Template not found.", "\u6A21\u677F\u4E0D\u5B58\u5728\u3002"));
+  const tracks = await previewTracks(tpl);
+  const sampleInput = /[a-z]/i.test(tpl.aliases[0]) && /^[a-z0-9-]+$/i.test(tpl.aliases[0]) ? tpl.aliases[0] : tpl.title;
+  return {
+    title: `${t("Preview", "\u9884\u89C8")} \xB7 ${tpl.title}`,
+    subtitle: summarizeRules(tpl.rules),
+    description: [
+      t("Below are matching songs you can play right now.", "\u4E0B\u65B9\u662F\u7B26\u5408\u8BE5\u89C4\u5219\u7684\u5B9E\u65F6\u5339\u914D\u6B4C\u66F2\uFF0C\u53EF\u4EE5\u76F4\u63A5\u64AD\u653E\u8BD5\u542C\u3002"),
+      t("To create it permanently on your server: click + next to Playlists in the sidebar, type this name and press Enter:", "\u60F3\u4FDD\u5B58\u4E3A\u670D\u52A1\u5668\u4E0A\u7684\u6C38\u4E45\u667A\u80FD\u6B4C\u5355\uFF1A\u70B9\u51FB\u5DE6\u4FA7\u300C\u6211\u7684\u6B4C\u5355\u300D\u65C1\u7684 + \uFF0C\u8F93\u5165\u4E0B\u9762\u7684\u540D\u79F0\u540E\u56DE\u8F66\uFF1A"),
+      `\u300C${sampleInput}\u300D${sampleInput !== tpl.title ? `  ${t("or", "\u6216")} \u300C${tpl.title}\u300D` : ""}`,
+      t("Custom year range tip: entering a range like 1985-1995 as the playlist name creates a smart playlist for those years.", "\u81EA\u5B9A\u4E49\u5E74\u4EFD\u6280\u5DE7\uFF1A\u5728\u65B0\u5EFA\u6B4C\u5355\u540D\u91CC\u76F4\u63A5\u8F93\u5165 1985-1995 \u8FD9\u6837\u7684\u5E74\u4EFD\u533A\u95F4\uFF0C\u4E5F\u80FD\u521B\u5EFA\u5BF9\u5E94\u5E74\u4EE3\u7684\u667A\u80FD\u6B4C\u5355\u3002")
+    ].join("\n"),
+    sections: [{ title: t("Matching Tracks", "\u5339\u914D\u6B4C\u66F2"), tracks, empty: t("No matching tracks found.", "\u6682\u65F6\u6CA1\u6709\u5339\u914D\u7684\u6B4C\u66F2\u3002") }]
+  };
+}
+function smartGuidePage() {
+  return {
+    title: t("Smart Playlist Studio", "\u667A\u80FD\u6B4C\u5355\u5DE5\u574A"),
+    subtitle: t("Powered by Navidrome native Smart Playlists", "\u57FA\u4E8E Navidrome \u539F\u751F\u667A\u80FD\u6B4C\u5355\uFF08\u4E0E Feishin \u540C\u6E90\uFF09"),
+    description: [
+      t("Navidrome Smart Playlists live on your server, update automatically as you listen, and appear in every client (Feishin, web UI, MyGo).", "\u667A\u80FD\u6B4C\u5355\u4FDD\u5B58\u5728 Navidrome \u670D\u52A1\u5668\u6570\u636E\u5E93\u4E2D\uFF0C\u968F\u542C\u6B4C\u884C\u4E3A\u81EA\u52A8\u66F4\u65B0\uFF0C\u5728\u7F51\u9875\u7AEF\u3001Feishin \u548C MyGo \u91CC\u90FD\u80FD\u540C\u6B65\u770B\u5230\u3002"),
+      t("How to create one: browse a template below to preview songs, then click + next to Playlists in the sidebar and type the template's short name (like unplayed or \u51B7\u95E8\u5B9D\u85CF, or 80s).", "\u600E\u4E48\u521B\u5EFA\uFF1A\u5148\u70B9\u51FB\u4E0B\u65B9\u6A21\u677F\u9884\u89C8\u6B4C\u66F2\uFF1B\u786E\u8BA4\u559C\u6B22\u540E\uFF0C\u70B9\u5DE6\u4FA7\u300C\u6211\u7684\u6B4C\u5355\u300D\u53F3\u8FB9\u7684 + \u6309\u94AE\uFF0C\u8F93\u5165\u6A21\u677F\u77ED\u540D\u79F0\uFF08\u4F8B\u5982 unplayed\u3001\u51B7\u95E8\u5B9D\u85CF \u6216 80s\uFF09\u56DE\u8F66\u5373\u53EF\u521B\u5EFA\u5230\u670D\u52A1\u5668\u3002"),
+      t("Custom year range: type any range like 1985-1995 directly as the new playlist name for a custom year-based smart playlist.", "\u81EA\u5B9A\u4E49\u5E74\u4EFD\uFF1A\u65B0\u5EFA\u6B4C\u5355\u65F6\u76F4\u63A5\u8F93\u5165 1985-1995 \u683C\u5F0F\u7684\u5E74\u4EFD\u533A\u95F4\uFF0C\u5373\u53EF\u751F\u6210\u8BE5\u533A\u95F4\u5E74\u4EFD\u7684\u667A\u80FD\u6B4C\u5355\u3002")
+    ].join("\n"),
+    sections: [{
+      title: t("Templates", "\u9884\u8BBE\u6A21\u677F\uFF08\u70B9\u51FB\u9884\u89C8\uFF09"),
+      links: SMART_TEMPLATES.map((tpl) => ({
+        title: tpl.title,
+        subtitle: `${summarizeRules(tpl.rules)} \xB7 ${tpl.aliases[0]}`,
+        page: `smart-preview:${tpl.key}`
+      }))
+    }]
+  };
+}
+async function previewTracks(tpl) {
+  const key = tpl.key;
+  try {
+    if (key === "unplayed") {
+      const r = await queryNativeSongs({ offset: 0, sort: "playCount", order: "ASC" });
+      if (r && r.tracks.length) return r.tracks.slice(0, 50);
+    }
+    if (key === "loved-underplayed") {
+      const st = await request("getStarred2");
+      return list(st.starred2?.song).slice(0, 50).map(toTrack);
+    }
+    const range = tpl.rules.all.find((c) => c.inTheRange?.year)?.inTheRange?.year;
+    if (range) {
+      const [y1, y2] = range;
+      const years = [y1, Math.round(y1 + (y2 - y1) / 4), Math.round(y1 + (y2 - y1) / 2), Math.round(y1 + 3 * (y2 - y1) / 4), y2];
+      const pages = await Promise.all(years.map((y) => nativeFetch("/api/song", { _start: 0, _end: 15, year: y }, { timeoutMs: 1e4 })));
+      const merged = pages.filter(Boolean).flatMap((p) => p.data || []);
+      if (merged.length) return mapNativeSongs(merged).slice(0, 50);
+    }
+    if (key === "hires-random") {
+      const r = await queryNativeSongs({ offset: 0, sort: "sample_rate", order: "DESC", filters: { bit_depth: 24 } });
+      if (r) return r.tracks.slice(0, 50);
+    }
+    if (key === "recently-added") {
+      const r = await queryNativeSongs({ offset: 0, sort: "createdAt", order: "DESC" });
+      if (r) return r.tracks.slice(0, 50);
+    }
+  } catch {
+  }
+  const d = await request("getRandomSongs", { size: 40 });
+  return list(d.randomSongs?.song).slice(0, 50).map(toTrack);
 }
 
 // src/browse.js
@@ -1102,7 +1390,7 @@ async function buildBrowse(page) {
     return {
       title: t("Playlists", "\u6B4C\u5355"),
       sections: [
-        ...smart.length ? [{ title: t("Smart Playlists", "\u667A\u80FD\u6B4C\u5355"), playlists: smart }] : [],
+        ...smart.length ? [{ title: t("Smart Playlists", "\u667A\u80FD\u6B4C\u5355"), playlists: smart, morePage: "smart-guide" }] : [{ title: t("Smart Playlists", "\u667A\u80FD\u6B4C\u5355"), morePage: "smart-guide", empty: t("Create automatic rule-based playlists", "\u521B\u5EFA\u7531\u89C4\u5219\u81EA\u52A8\u66F4\u65B0\u7684\u667A\u80FD\u6B4C\u5355") }],
         { title: t("My Playlists", "\u6211\u7684\u6B4C\u5355"), playlists: mine, empty: t("No playlists created yet.", "\u8FD8\u6CA1\u6709\u521B\u5EFA\u6B4C\u5355\u3002") },
         ...others.length ? [{ title: t("Other Playlists", "\u5176\u4ED6\u6B4C\u5355"), playlists: others }] : []
       ]
@@ -1185,6 +1473,12 @@ async function buildBrowse(page) {
         ...links.length ? [{ links }] : []
       ]
     };
+  }
+  if (page === "smart-guide") {
+    return smartGuidePage();
+  }
+  if (page.startsWith("smart-preview:")) {
+    return previewSmartTemplate(page.slice("smart-preview:".length));
   }
   if (page === "discover") {
     const slot = Math.floor(Date.now() / (5 * 60 * 1e3));

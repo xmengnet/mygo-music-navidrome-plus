@@ -69,18 +69,18 @@ export async function stations() {
     .slice(0, 3);
   const genreRadios = topGenres.map((g) => ({
     id: genreRadioId(g.value),
-    name: `${g.value} · ${t("Radio", "电台")}`,
-    description: g.songCount ? `${g.songCount} ${t("songs in this genre", "首该流派歌曲随机漫游")}` : t("Genre radio", "流派电台"),
+    name: `${g.value} · ${t("Shuffle", "随机漫游")}`,
+    description: g.songCount ? `${t("Library mix ·", "曲库随机选曲 ·")} ${g.songCount} ${t("tracks", "首该流派歌曲")}` : t("Random picks from this genre", "该流派随机选曲"),
   }));
   const decadeRadios = [2010, 2000].map((y) => ({
     id: `${DECADE_PREFIX}${y}`,
-    name: `${y}s · ${t("Radio", "年代电台")}`,
-    description: `${y} - ${y + 9}`,
+    name: `${y}s · ${t("Shuffle", "年代随机")}`,
+    description: `${t("Library mix", "曲库随机选曲")} · ${y}-${y + 9}`,
   }));
   return [
-    { id: RADIO_DAILY, name: t("Daily Mix", "每日推荐"), description: t("A fresh mix from your library and favourites", "根据曲库与收藏为你每日混音推荐") },
-    { id: RADIO_SHUFFLE, name: t("Library Radio", "曲库漫游电台"), description: t("Endless shuffle from your whole library, avoiding recent repeats", "全曲库随机播放并尽量避免重复") },
-    { id: RADIO_STARRED, name: t("Favourites Radio", "收藏歌曲电台"), description: t("Your liked songs mixed with similar tracks", "你的收藏歌曲混合相似推荐") },
+    { id: RADIO_DAILY, name: t("Daily Mix", "每日推荐"), description: t("Library mix · picked daily from favourites and your library", "曲库每日混音 · 每天根据你的喜好更新") },
+    { id: RADIO_SHUFFLE, name: t("Library Shuffle", "曲库随机漫游"), description: t("Library mix · endless shuffle from all tracks, avoiding recent repeats", "曲库随机选曲 · 全曲库无限随机播放并尽量避免重复") },
+    { id: RADIO_STARRED, name: t("Liked Mix", "收藏歌曲漫游"), description: t("Library mix · your liked songs mixed with similar tracks", "曲库随机选曲 · 你的收藏混合相似歌曲推荐") },
     ...genreRadios,
     ...decadeRadios,
     ...net,

@@ -1,13 +1,15 @@
 {
   "id": "navidrome-plus",
   "name": "Navidrome Plus",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minAppVersion": "0.1.20",
   "main": "index.js",
   "icon": "icon.png",
   "playback": "stream",
   "permissions": {
-    "network": ["*"]
+    "network": [
+      "*"
+    ]
   },
   "settings": [
     {
@@ -34,16 +36,56 @@
     }
   ],
   "navigation": [
-    { "title": "Discover", "builtin": "home" },
-    { "title": "Albums", "page": "albums", "icon": "album" },
-    { "title": "Artists", "page": "artists", "icon": "artist" },
-    { "title": "Hi-Res Library", "page": "hires", "icon": "note" },
-    { "title": "Genres", "page": "genres", "icon": "chart" },
-    { "title": "Playlists", "page": "playlists-page", "icon": "playlist" },
-    { "title": "Stats & Insights", "page": "stats", "icon": "chart" },
-    { "title": "Favorite songs", "builtin": "liked" },
-    { "title": "Favorite albums", "builtin": "savedAlbums" },
-    { "title": "Radio", "builtin": "stations" },
-    { "title": "Random mix", "page": "discover", "icon": "star" }
+    {
+      "title": "Discover",
+      "builtin": "home"
+    },
+    {
+      "title": "Albums",
+      "page": "albums",
+      "icon": "album"
+    },
+    {
+      "title": "Artists",
+      "page": "artists",
+      "icon": "artist"
+    },
+    {
+      "title": "Hi-Res Library",
+      "page": "hires",
+      "icon": "note"
+    },
+    {
+      "title": "Genres",
+      "page": "genres",
+      "icon": "chart"
+    },
+    {
+      "title": "Playlists",
+      "page": "playlists-page",
+      "icon": "playlist"
+    },
+    {
+      "title": "Stats & Insights",
+      "page": "stats",
+      "icon": "chart"
+    },
+    {
+      "title": "Favorite songs",
+      "builtin": "liked"
+    },
+    {
+      "title": "Favorite albums",
+      "builtin": "savedAlbums"
+    },
+    {
+      "title": "Radio & Mixes",
+      "builtin": "stations"
+    },
+    {
+      "title": "Random mix",
+      "page": "discover",
+      "icon": "star"
+    }
   ]
 }

@@ -3,6 +3,7 @@
 
 import { PAGE_SIZE, cached, list, t } from "./config.js";
 import { stationNext } from "./radio.js";
+import { previewSmartTemplate, smartGuidePage } from "./smart.js";
 import { toAlbum, toArtist, toTrack } from "./mappers.js";
 import { fetchPlaylists, getLikedArtistIds } from "./playlists.js";
 import { fetchNativePlaylistsMeta, hiresTracks, losslessFlacTracks, libraryOverview, recentSongPlays, topArtistsBySize, topSongsByPlays, unplayedGems } from "./navidrome.js";
@@ -230,7 +231,7 @@ async function buildBrowse(page) {
     return {
       title: t("Playlists", "歌单"),
       sections: [
-        ...(smart.length ? [{ title: t("Smart Playlists", "智能歌单"), playlists: smart }] : []),
+        ...(smart.length ? [{ title: t("Smart Playlists", "智能歌单"), playlists: smart, morePage: "smart-guide" }] : [{ title: t("Smart Playlists", "智能歌单"), morePage: "smart-guide", empty: t("Create automatic rule-based playlists", "创建由规则自动更新的智能歌单") }]),
         { title: t("My Playlists", "我的歌单"), playlists: mine, empty: t("No playlists created yet.", "还没有创建歌单。") },
         ...(others.length ? [{ title: t("Other Playlists", "其他歌单"), playlists: others }] : []),
       ],
@@ -320,6 +321,13 @@ async function buildBrowse(page) {
         ...(links.length ? [{ links }] : []),
       ],
     };
+  }
+
+  if (page === "smart-guide") {
+    return smartGuidePage();
+  }
+  if (page.startsWith("smart-preview:")) {
+    return previewSmartTemplate(page.slice("smart-preview:".length));
   }
 
   if (page === "discover") {

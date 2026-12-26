@@ -75,7 +75,7 @@ function handleApi(method, q) {
   if (method === "getTopSongs") return { topSongs: { song: [songs.s1, songs.s3] } };
   if (method === "getGenres") return { genres: { genre: [{ value: "流行", songCount: 100 }, { value: "摇滚", songCount: 50 }] } };
   if (method === "getSongsByGenre") return { songsByGenre: { song: [songs.s1, songs.s3] } };
-  if (method === "getPlaylists") return { playlists: { playlist: playlists.map(({ entry, ...p }) => ({ ...p, songCount: entry.length })) } };
+  if (method === "getPlaylists") return { playlists: { playlist: playlists.map(({ entry, ...p }) => ({ ...p, songCount: entry.length, ...(p.rules ? { readonly: true, songCount: 0 } : {}) })) } };
   if (method === "getPlaylist") {
     const p = playlists.find((x) => x.id === q.id);
     if (!p) return null;
@@ -176,10 +176,21 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify([{ id: "ar1", name: "周杰伦", songCount: 128 }]));
     return;
   }
+  if (u.pathname === "/api/playlist" && req.method === "POST") {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const parsed = JSON.parse(body);
+      playlists.push({ id: "sp_new_" + (playlists.length + 100), name: parsed.name, owner: "liyp", comment: parsed.comment || "", rules: parsed.rules, songCount: 3, entry: ["s1", "s2", "s3"] });
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: playlists.at(-1).id }));
+    });
+    return;
+  }
   if (u.pathname === "/api/playlist") {
     res.setHeader("content-type", "application/json");
     res.setHeader("X-Total-Count", "1");
-    res.end(JSON.stringify([{ id: "pl1", name: "我的收藏", songCount: 3, rules: { all: [{ gt: { playcount: 3 } }], sort: "-playcount", limit: 50 } }]));
+    res.end(JSON.stringify(playlists.filter((p) => Boolean(p.rules)).map((p) => ({ id: p.id, name: p.name, songCount: 3, rules: p.rules }))));
     return;
   }
   if (!u.pathname.startsWith("/rest/")) {
@@ -394,6 +405,7 @@ test("browse caching avoids repeat network requests and invalidates on playlist 
 
 test("exclusive Navidrome pages (Hi-Res, Stats, Smart Playlists) and single-flight login", async () => {
   setupSettings();
+  playlists.push({ id: "smart_pl_fixed", name: "智能固定测试", owner: "liyp", songCount: 2, entry: ["s1"], rules: { all: [{ gt: { playcount: 3 } }] } });
   loginCount = 0;
   const beforeLogins = loginCount;
 
@@ -419,7 +431,8 @@ test("exclusive Navidrome pages (Hi-Res, Stats, Smart Playlists) and single-flig
   const smartSec = plPage.sections.find((s) => s.title === "智能歌单" || s.title === "Smart Playlists");
   assert.ok(smartSec, "smart playlists section should be present");
   const detail = await plugin.playlist({ id: "pl1" });
-  assert.ok(detail.description.includes("Smart") || detail.description.includes("智能"));
+  const smartDetail = await plugin.playlist({ id: "smart_pl_fixed" });
+  assert.ok(smartDetail.description.includes("Smart") || smartDetail.description.includes("智能"));
 
   // Genre & decade radio stations exist and next batch uses genre/year filters
   const sts = await plugin.stations();
@@ -433,6 +446,42 @@ test("exclusive Navidrome pages (Hi-Res, Stats, Smart Playlists) and single-flig
   const beforeReqs = requests.length;
   await plugin.browse({ page: "stats" });
   assert.equal(requests.length, beforeReqs, "second stats browse should hit cache");
+});
+
+test("createPlaylist supports Smart Playlist templates & custom year ranges via native API", async () => {
+  setupSettings();
+  playlists = [{ id: "pl1", name: "普通歌单", owner: "liyp", songCount: 1, entry: ["s1"] }];
+
+  // Template keyword (unplayed) creates a real smart playlist via POST /api/playlist
+  const created = await plugin.createPlaylist({ name: "unplayed" });
+  assert.ok(created.id.startsWith("sp_new_"), "should return native smart playlist id");
+  assert.equal(created.name, "冷门宝藏");
+  const stored = playlists.find((p) => p.id === created.id);
+  assert.equal(stored.rules.all[0].is.playcount, 0);
+
+  // Custom year range 1985-1995
+  const yr = await plugin.createPlaylist({ name: "1985-1995" });
+  const yrStored = playlists.find((p) => p.id === yr.id);
+  assert.deepEqual(yrStored.rules.all[0].inTheRange.year, [1985, 1995]);
+
+  // Normal name still creates a normal Subsonic playlist (no rules)
+  const normal = await plugin.createPlaylist({ name: "我的日常跑步" });
+  assert.ok(normal.id.startsWith("pl"), "normal playlist goes through Subsonic createPlaylist");
+  const nStored = playlists.find((p) => p.id === normal.id);
+  assert.equal(nStored.rules, undefined);
+
+  // Adding tracks to a smart playlist should throw a friendly unavailable error
+  await assert.rejects(() => plugin.addToPlaylist({ id: created.id, trackIds: ["s1"] }), (e) => e.code === "unavailable");
+
+  // Smart guide and template preview pages render cleanly
+  const guide = await plugin.browse({ page: "smart-guide" });
+  assert.ok(guide.sections[0].links.length >= 8);
+  const prev = await plugin.browse({ page: "smart-preview:80s" });
+  assert.ok(Array.isArray(prev.sections[0].tracks));
+
+  // Radio naming no longer claims to be server broadcast stations
+  const sts = await plugin.stations();
+  assert.ok(sts.some((st) => st.description.includes("曲库随机")));
 });
 
 test.after(() => {
