@@ -1,7 +1,7 @@
 {
   "id": "navidrome-plus",
   "name": "Navidrome Plus",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "minAppVersion": "0.1.20",
   "main": "index.js",
   "icon": "icon.png",
@@ -24,7 +24,7 @@
       "key": "password",
       "label": "password",
       "type": "password",
-      "help": "Navidrome account password (use HTTPS)"
+      "help": "Navidrome account password"
     },
     {
       "key": "externalLyrics",
@@ -37,12 +37,13 @@
     { "title": "Discover", "builtin": "home" },
     { "title": "Albums", "page": "albums", "icon": "album" },
     { "title": "Artists", "page": "artists", "icon": "artist" },
-    { "title": "Genres", "page": "genres", "icon": "note" },
+    { "title": "Hi-Res Library", "page": "hires", "icon": "note" },
+    { "title": "Genres", "page": "genres", "icon": "chart" },
     { "title": "Playlists", "page": "playlists-page", "icon": "playlist" },
+    { "title": "Stats & Insights", "page": "stats", "icon": "chart" },
     { "title": "Favorite songs", "builtin": "liked" },
     { "title": "Favorite albums", "builtin": "savedAlbums" },
-    { "title": "Favorite artists", "page": "liked-artists", "icon": "star" },
     { "title": "Radio", "builtin": "stations" },
-    { "title": "Random mix", "page": "discover", "icon": "chart" }
+    { "title": "Random mix", "page": "discover", "icon": "star" }
   ]
 }

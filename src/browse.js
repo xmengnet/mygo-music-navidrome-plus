@@ -5,6 +5,7 @@ import { PAGE_SIZE, cached, list, t } from "./config.js";
 import { stationNext } from "./radio.js";
 import { toAlbum, toArtist, toTrack } from "./mappers.js";
 import { fetchPlaylists, getLikedArtistIds } from "./playlists.js";
+import { fetchNativePlaylistsMeta, hiresTracks, losslessFlacTracks, libraryOverview, recentSongPlays, topArtistsBySize, topSongsByPlays, unplayedGems } from "./navidrome.js";
 import { avatarUrl, coverUrl, optionalRequest, request } from "./subsonic.js";
 
 function pageLinks(offset, hasMore, prefix) {
@@ -221,14 +222,102 @@ async function buildBrowse(page) {
   }
 
   if (page === "playlists-page") {
-    const all = await fetchPlaylists();
-    const mine = all.filter((p) => p.mine);
-    const others = all.filter((p) => !p.mine);
+    const [all, metaMap] = await Promise.all([fetchPlaylists(), fetchNativePlaylistsMeta().catch(() => null)]);
+    const smart = metaMap ? all.filter((p) => metaMap.get(String(p.id))?.isSmart) : [];
+    const smartIds = new Set(smart.map((p) => String(p.id)));
+    const mine = all.filter((p) => p.mine && !smartIds.has(String(p.id)));
+    const others = all.filter((p) => !p.mine && !smartIds.has(String(p.id)));
     return {
       title: t("Playlists", "歌单"),
       sections: [
+        ...(smart.length ? [{ title: t("Smart Playlists", "智能歌单"), playlists: smart }] : []),
         { title: t("My Playlists", "我的歌单"), playlists: mine, empty: t("No playlists created yet.", "还没有创建歌单。") },
         ...(others.length ? [{ title: t("Other Playlists", "其他歌单"), playlists: others }] : []),
+      ],
+    };
+  }
+
+  // --- Navidrome-exclusive pages (with graceful Subsonic fallbacks) ---
+
+  if (page === "hires") {
+    const [overview, hiresPage, flacPage] = await Promise.all([
+      libraryOverview().catch(() => null),
+      hiresTracks(0).catch(() => null),
+      losslessFlacTracks(0).catch(() => null),
+    ]);
+    const subParts = [];
+    if (overview) subParts.push(`${overview.hires} ${t("24-bit+ tracks in library", "首 24bit+ 高解析音频")}`, `${overview.flac} ${t("FLAC tracks", "首 FLAC 无损")}`);
+    return {
+      title: t("Hi-Res Library", "Hi-Res 高解析"),
+      subtitle: subParts.join(" · "),
+      sections: [
+        ...(hiresPage ? [{ title: t("24-bit Hi-Res Tracks", "24bit 高解析单曲"), tracks: hiresPage.tracks.slice(0, 20), morePage: "hires-songs" }] : []),
+        ...(flacPage ? [{ title: t("Recently Added FLAC", "最新入库无损 FLAC"), tracks: flacPage.tracks.slice(0, 20), morePage: "flac-songs" }] : []),
+      ],
+    };
+  }
+
+  if (page === "hires-songs" || page.startsWith("hires-songs:")) {
+    const offset = Number(page.split(":")[1]) || 0;
+    const res = await hiresTracks(offset);
+    return tracksPage(t("24-bit Hi-Res Tracks", "24bit 高解析单曲"), res, "hires-songs", offset);
+  }
+
+  if (page === "flac-songs" || page.startsWith("flac-songs:")) {
+    const offset = Number(page.split(":")[1]) || 0;
+    const res = await losslessFlacTracks(offset);
+    return tracksPage(t("FLAC Lossless Tracks", "FLAC 无损单曲"), res, "flac-songs", offset);
+  }
+
+  if (page === "stats") {
+    const [overview, top, recentPlays, unplayed, topArts] = await Promise.all([
+      libraryOverview().catch(() => null),
+      topSongsByPlays(0).catch(() => null),
+      recentSongPlays(0).catch(() => null),
+      unplayedGems(0).catch(() => null),
+      topArtistsBySize(0).catch(() => null),
+    ]);
+    const descLines = [];
+    if (overview) {
+      descLines.push(`${t("Library scale", "曲库规模")}: ${overview.songs} ${t("songs", "首歌曲")} · ${overview.albums} ${t("albums", "张专辑")} · ${overview.artists} ${t("artists", "位艺人")}`);
+      descLines.push(`${t("Formats", "音频规格")}: FLAC ${overview.flac} (${Math.round((overview.flac / Math.max(1, overview.songs)) * 100)}%) · 24bit+ ${overview.hires} (${Math.round((overview.hires / Math.max(1, overview.songs)) * 100)}%)`);
+    } else {
+      descLines.push(t("Native Navidrome stats unavailable for this sign-in mode.", "当前登录方式无法读取曲库统计（需账号密码登录）。"));
+    }
+    return {
+      title: t("Listening & Library Stats", "听歌数据"),
+      description: descLines.join("\n"),
+      sections: [
+        ...(top ? [{ title: t("Your Most Played Songs", "我最常听的单曲"), tracks: top.tracks.slice(0, 20), morePage: "top-songs" }] : []),
+        ...(unplayed ? [{ title: t("Unplayed Treasures", "从未播放过的宝藏"), subtitle: t("Songs in your library with zero plays", "曲库里还没有被播放过的冷门歌曲"), tracks: unplayed.tracks.slice(0, 20), morePage: "unplayed-songs" }] : []),
+        ...(recentPlays ? [{ title: t("Recent Track Plays", "最近单曲播放记录"), tracks: recentPlays.tracks.slice(0, 15), morePage: "recent-songs" }] : []),
+        ...(topArts ? [{ title: t("Artists with Most Songs", "曲库作品最多的艺人"), artists: topArts.artists.slice(0, 30), morePage: "top-artists" }] : []),
+      ],
+    };
+  }
+
+  if (page === "top-songs" || page.startsWith("top-songs:")) {
+    const offset = Number(page.split(":")[1]) || 0;
+    return tracksPage(t("Your Most Played Songs", "我最常听的单曲"), await topSongsByPlays(offset), "top-songs", offset);
+  }
+  if (page === "unplayed-songs" || page.startsWith("unplayed-songs:")) {
+    const offset = Number(page.split(":")[1]) || 0;
+    return tracksPage(t("Unplayed Treasures", "从未播放过的宝藏"), await unplayedGems(offset), "unplayed-songs", offset);
+  }
+  if (page === "recent-songs" || page.startsWith("recent-songs:")) {
+    const offset = Number(page.split(":")[1]) || 0;
+    return tracksPage(t("Recent Track Plays", "最近单曲播放记录"), await recentSongPlays(offset), "recent-songs", offset);
+  }
+  if (page === "top-artists" || page.startsWith("top-artists:")) {
+    const offset = Number(page.split(":")[1]) || 0;
+    const res = await topArtistsBySize(offset);
+    if (!res) return { title: t("Top Artists", "艺人排行"), sections: [{ empty: t("Unavailable", "暂不可用") }] };
+    const links = pageLinks(offset, res.more, "top-artists");
+    return {
+      title: t("Artists with Most Songs", "曲库作品最多的艺人"),
+      sections: [
+        { artists: res.artists },
+        ...(links.length ? [{ links }] : []),
       ],
     };
   }
@@ -279,6 +368,27 @@ async function buildBrowse(page) {
   const err = new Error(t("Page not found.", "页面不存在。"));
   err.code = "unavailable";
   throw err;
+}
+
+function tracksPage(title, res, basePage, offset = 0) {
+  if (!res) {
+    return {
+      title,
+      sections: [{ empty: t("This view requires username and password sign-in on Navidrome.", "此列表需要使用账号密码登录 Navidrome 后查看。") }],
+    };
+  }
+  const links = pageLinks(offset, res.more, basePage);
+  const subParts = [];
+  if (res.total !== undefined) subParts.push(`${t("Total", "共")} ${res.total} ${t("tracks", "首")}`);
+  if (offset) subParts.push(`${t("Page", "第")} ${Math.floor(offset / PAGE_SIZE) + 1} ${t("page", "页")}`);
+  return {
+    title,
+    subtitle: subParts.join(" · "),
+    sections: [
+      { tracks: res.tracks, empty: t("No tracks found.", "没有找到歌曲。") },
+      ...(links.length ? [{ links }] : []),
+    ],
+  };
 }
 
 export function album({ id }) {

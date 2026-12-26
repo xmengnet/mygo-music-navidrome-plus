@@ -42,6 +42,7 @@ let playlists = [
 ];
 let stars = { song: ["s1"], album: ["al1"], artist: ["ar1"] };
 let requests = [];
+let loginCount = 0;
 
 const songs = {
   s1: { id: "s1", title: "青花瓷", artist: "周杰伦", artistId: "ar1", artists: [{ id: "ar1", name: "周杰伦" }], album: "我很忙", albumId: "al1", coverArt: "al1", duration: 239, suffix: "flac", bitRate: 2120, size: 30530864, year: 2007, replayGain: { trackGain: -5.2, trackPeak: 0.98 } },
@@ -151,6 +152,36 @@ const server = http.createServer((req, res) => {
   const u = new URL(req.url, "http://127.0.0.1");
   const q = toMultiQuery(u.searchParams);
   requests.push({ method: u.pathname, query: q, rawQuery: u.search });
+  if (u.pathname === "/auth/login") {
+    loginCount++;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ token: "fake-native-jwt-token" }));
+    return;
+  }
+  if (u.pathname === "/api/song") {
+    res.setHeader("content-type", "application/json");
+    res.setHeader("X-Total-Count", "1234");
+    res.end(JSON.stringify([{ id: "s1", title: "青花瓷", artist: "周杰伦", artistId: "ar1", album: "我很忙", albumId: "al1", duration: 239, bitDepth: 24, sampleRate: 96000, year: 2007 }]));
+    return;
+  }
+  if (u.pathname === "/api/album") {
+    res.setHeader("content-type", "application/json");
+    res.setHeader("X-Total-Count", "88");
+    res.end(JSON.stringify([{ id: "al1", name: "我很忙", albumArtist: "周杰伦", albumArtistId: "ar1", maxYear: 2007 }]));
+    return;
+  }
+  if (u.pathname === "/api/artist") {
+    res.setHeader("content-type", "application/json");
+    res.setHeader("X-Total-Count", "42");
+    res.end(JSON.stringify([{ id: "ar1", name: "周杰伦", songCount: 128 }]));
+    return;
+  }
+  if (u.pathname === "/api/playlist") {
+    res.setHeader("content-type", "application/json");
+    res.setHeader("X-Total-Count", "1");
+    res.end(JSON.stringify([{ id: "pl1", name: "我的收藏", songCount: 3, rules: { all: [{ gt: { playcount: 3 } }], sort: "-playcount", limit: 50 } }]));
+    return;
+  }
   if (!u.pathname.startsWith("/rest/")) {
     res.statusCode = 404;
     res.end("not found");
@@ -359,6 +390,49 @@ test("browse caching avoids repeat network requests and invalidates on playlist 
   await plugin.createPlaylist({ name: "缓存失效测试" });
   await plugin.playlists();
   assert.ok(requests.filter((r) => r.method.includes("getPlaylists")).length - beforePlaylistReqs >= 2, "createPlaylist invalidates playlists cache");
+});
+
+test("exclusive Navidrome pages (Hi-Res, Stats, Smart Playlists) and single-flight login", async () => {
+  setupSettings();
+  loginCount = 0;
+  const beforeLogins = loginCount;
+
+  const hires = await plugin.browse({ page: "hires" });
+  assert.ok(hires.sections.length >= 1);
+  assert.ok(hires.sections[0].tracks.length > 0);
+  assert.equal(typeof hires.sections[0].tracks[0].duration, "number");
+
+  const stats = await plugin.browse({ page: "stats" });
+  assert.ok(stats.description.length > 0);
+  assert.ok(stats.sections.length >= 4);
+  assert.equal(stats.sections.find((s) => s.artists)?.artists[0].name, "周杰伦");
+
+  // Switch password so nativeSession key changes: concurrent nativeFetch calls share ONE /auth/login request.
+  settingsStore.set("password", "secret2");
+  plugin.setSetting({ key: "password", value: "secret2" });
+  loginCount = 0;
+  await Promise.all([plugin.browse({ page: "hires" }), plugin.browse({ page: "stats" })]);
+  assert.equal(loginCount, 1, `concurrent native calls should login once, got ${loginCount}`);
+  settingsStore.set("password", "secret");
+
+  const plPage = await plugin.browse({ page: "playlists-page" });
+  const smartSec = plPage.sections.find((s) => s.title === "智能歌单" || s.title === "Smart Playlists");
+  assert.ok(smartSec, "smart playlists section should be present");
+  const detail = await plugin.playlist({ id: "pl1" });
+  assert.ok(detail.description.includes("Smart") || detail.description.includes("智能"));
+
+  // Genre & decade radio stations exist and next batch uses genre/year filters
+  const sts = await plugin.stations();
+  const gr = sts.find((x) => x.id.includes(":genre:"));
+  assert.ok(gr);
+  const gTracks = await plugin.stationNext({ id: gr.id });
+  assert.ok(Array.isArray(gTracks));
+  assert.ok(requests.some((r) => r.query.genre && r.query.genre === "流行"));
+
+  // Cache hit: second call to stats within TTL shouldn't re-fetch native data
+  const beforeReqs = requests.length;
+  await plugin.browse({ page: "stats" });
+  assert.equal(requests.length, beforeReqs, "second stats browse should hit cache");
 });
 
 test.after(() => {

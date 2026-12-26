@@ -3,6 +3,18 @@
 import { LIKED_PLAYLIST_ID, PAGE_SIZE, cached, fail, invalidate, list, setting, t } from "./config.js";
 import { toAlbum, toPlaylist, toTrack } from "./mappers.js";
 import { request } from "./subsonic.js";
+import { describeSmartRules, fetchNativePlaylistsMeta } from "./navidrome.js";
+
+function mergePlaylistMeta(pl, metaMap) {
+  const extra = metaMap ? metaMap.get(String(pl.id)) : null;
+  if (!extra) return pl;
+  const notes = [];
+  if (extra.isSmart) notes.push(t("Smart playlist (auto-updated)", "智能歌单（自动更新）"));
+  const ruleText = describeSmartRules(extra.rules);
+  if (ruleText) notes.push(ruleText);
+  if (notes.length) pl.description = [pl.description, ...notes].filter(Boolean).join(" · ");
+  return pl;
+}
 
 let usernameCache = "";
 export async function currentUsername() {
@@ -19,18 +31,24 @@ export async function currentUsername() {
 export function fetchPlaylists() {
   return cached("playlists:list", 60 * 1000, async () => {
     const me = await currentUsername();
-    const data = await request("getPlaylists");
-    return list(data.playlists?.playlist).map((p) => toPlaylist(p, me));
+    const [data, metaMap] = await Promise.all([
+      request("getPlaylists"),
+      fetchNativePlaylistsMeta().catch(() => null),
+    ]);
+    return list(data.playlists?.playlist).map((p) => mergePlaylistMeta(toPlaylist(p, me), metaMap));
   });
 }
 
 export function fetchPlaylistEntries(id) {
   return cached(`playlists:entries:${id}`, 60 * 1000, async () => {
-    const data = await request("getPlaylist", { id });
+    const [data, metaMap] = await Promise.all([
+      request("getPlaylist", { id }),
+      fetchNativePlaylistsMeta().catch(() => null),
+    ]);
     const p = data.playlist;
     if (!p) throw fail("unavailable", t("Playlist not found or inaccessible.", "歌单不存在或无权访问。"));
     const me = await currentUsername();
-    return { meta: toPlaylist(p, me), songs: list(p.entry) };
+    return { meta: mergePlaylistMeta(toPlaylist(p, me), metaMap), songs: list(p.entry) };
   });
 }
 

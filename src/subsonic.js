@@ -117,27 +117,38 @@ export async function optionalRequest(method, params = {}, options = {}) {
 
 // Navidrome native Web UI API (/auth/login + /api/...), used for paginated artist lists and library stats.
 let nativeSession = null;
+let loginInFlight = null;
+
 export async function nativeFetch(path, params = {}, options = {}) {
   const cfg = getConfig();
   // Native session requires username + password; skip cleanly when only API key is configured.
   if (!cfg.username || !cfg.password) return null;
   const sessionKey = `${cfg.server}\n${cfg.username}\n${cfg.password}`;
   async function login() {
-    let response;
+    // Single-flight: concurrent nativeFetch calls share one /auth/login request so we never trip login rate limits.
+    if (loginInFlight && loginInFlight.key === sessionKey) return loginInFlight.promise;
+    const promise = (async () => {
+      try {
+        const response = await fetchTimeout(`${cfg.server}/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify({ username: cfg.username, password: cfg.password }),
+        }, 15000);
+        if (!response.ok) return null;
+        const data = await response.json().catch(() => null);
+        if (!data || !data.token) return null;
+        nativeSession = { key: sessionKey, token: data.token };
+        return nativeSession;
+      } catch {
+        return null;
+      }
+    })();
+    loginInFlight = { key: sessionKey, promise };
     try {
-      response = await fetchTimeout(`${cfg.server}/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: cfg.username, password: cfg.password }),
-      }, 15000);
-    } catch {
-      return null;
+      return await promise;
+    } finally {
+      if (loginInFlight && loginInFlight.promise === promise) loginInFlight = null;
     }
-    if (!response.ok) return null;
-    const data = await response.json().catch(() => null);
-    if (!data || !data.token) return null;
-    nativeSession = { key: sessionKey, token: data.token };
-    return nativeSession;
   }
   let session = nativeSession && nativeSession.key === sessionKey ? nativeSession : await login();
   if (!session) return null;
@@ -147,7 +158,7 @@ export async function nativeFetch(path, params = {}, options = {}) {
     if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
   }
   async function call(s) {
-    return fetchTimeout(url.toString(), { headers: { "X-ND-Authorization": `Bearer ${s.token}` } }, options.timeoutMs || 15000);
+    return fetchTimeout(url.toString(), { headers: { "X-ND-Authorization": `Bearer ${s.token}`, "Accept": "application/json" } }, options.timeoutMs || 20000);
   }
   let response = await call(session);
   if (response.status === 401) {

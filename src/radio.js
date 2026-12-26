@@ -11,6 +11,7 @@ const PREFIX = "navidrome-plus:radio:";
 const INTERENT_PREFIX = `${PREFIX}internet:`;
 const ARTIST_PREFIX = `${PREFIX}artist:`;
 const GENRE_PREFIX = `${PREFIX}genre:`;
+const DECADE_PREFIX = `${PREFIX}decade:`;
 const TRACK_PREFIX = `${PREFIX}track:`;
 
 const encodePart = (v) => encodeURIComponent(String(v));
@@ -49,7 +50,10 @@ function shuffleArray(arr) {
 }
 
 export async function stations() {
-  const radios = await optionalRequest("getInternetRadioStations");
+  const [radios, genres] = await Promise.all([
+    optionalRequest("getInternetRadioStations"),
+    optionalRequest("getGenres"),
+  ]);
   const net = list(radios?.internetRadioStations?.internetRadioStation)
     .filter((r) => r.streamUrl)
     .map((r) => ({
@@ -58,10 +62,27 @@ export async function stations() {
       description: r.homePageUrl || r.streamUrl || "",
       imageUrl: r.imageUrl || undefined,
     }));
+  // Top genres in the user's library become endless genre radio stations (filtered by getRandomSongs genre param).
+  const topGenres = list(genres?.genres?.genre)
+    .filter((g) => g.value)
+    .sort((a, b) => (b.songCount || 0) - (a.songCount || 0))
+    .slice(0, 3);
+  const genreRadios = topGenres.map((g) => ({
+    id: genreRadioId(g.value),
+    name: `${g.value} · ${t("Radio", "电台")}`,
+    description: g.songCount ? `${g.songCount} ${t("songs in this genre", "首该流派歌曲随机漫游")}` : t("Genre radio", "流派电台"),
+  }));
+  const decadeRadios = [2010, 2000].map((y) => ({
+    id: `${DECADE_PREFIX}${y}`,
+    name: `${y}s · ${t("Radio", "年代电台")}`,
+    description: `${y} - ${y + 9}`,
+  }));
   return [
     { id: RADIO_DAILY, name: t("Daily Mix", "每日推荐"), description: t("A fresh mix from your library and favourites", "根据曲库与收藏为你每日混音推荐") },
     { id: RADIO_SHUFFLE, name: t("Library Radio", "曲库漫游电台"), description: t("Endless shuffle from your whole library, avoiding recent repeats", "全曲库随机播放并尽量避免重复") },
     { id: RADIO_STARRED, name: t("Favourites Radio", "收藏歌曲电台"), description: t("Your liked songs mixed with similar tracks", "你的收藏歌曲混合相似推荐") },
+    ...genreRadios,
+    ...decadeRadios,
     ...net,
   ];
 }
@@ -164,8 +185,19 @@ export async function stationNext({ id } = {}) {
   }
   if (s.startsWith(GENRE_PREFIX)) {
     const genre = decodeURIComponent(s.slice(GENRE_PREFIX.length));
-    const d = await request("getSongsByGenre", { genre, count: 80, offset: Math.floor(Math.random() * 5) * 20 });
-    return dedupeTracks(shuffleArray(list(d.songsByGenre?.song)), 30);
+    // getRandomSongs supports genre filter natively on Navidrome for endless non-repeating playback.
+    const r = await request("getRandomSongs", { size: 40, genre });
+    let tracks = dedupeTracks(list(r.randomSongs?.song), 30);
+    if (!tracks.length) {
+      const d = await request("getSongsByGenre", { genre, count: 80, offset: Math.floor(Math.random() * 5) * 20 });
+      tracks = dedupeTracks(shuffleArray(list(d.songsByGenre?.song)), 30);
+    }
+    return tracks;
+  }
+  if (s.startsWith(DECADE_PREFIX)) {
+    const startYear = Number(s.slice(DECADE_PREFIX.length)) || 2000;
+    const r = await request("getRandomSongs", { size: 40, fromYear: startYear, toYear: startYear + 9 });
+    return dedupeTracks(list(r.randomSongs?.song), 30);
   }
   if (s.startsWith(TRACK_PREFIX)) {
     const trackId = decodeURIComponent(s.slice(TRACK_PREFIX.length));
