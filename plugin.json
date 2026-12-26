@@ -1,7 +1,7 @@
 {
   "id": "navidrome-plus",
   "name": "Navidrome Plus",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minAppVersion": "0.1.20",
   "main": "index.js",
   "icon": "icon.png",
@@ -9,22 +9,11 @@
   "permissions": {
     "network": ["*"]
   },
-  "requestHeaders": [
-    {
-      "hosts": ["{setting:server}"],
-      "kinds": ["image", "audio"],
-      "headers": {
-        "Cookie": "{setting:mediaCookie}",
-        "Authorization": "{setting:mediaAuthorization}"
-      }
-    }
-  ],
   "settings": [
     {
       "key": "server",
       "label": "Server URL",
-      "help": "Your Navidrome address, including http:// or https://. Sub-paths are supported, e.g. https://example.com/navidrome",
-      "link": "https://www.navidrome.org"
+      "help": "Your Navidrome address, including http:// or https://. Sub-paths are supported, e.g. https://example.com/navidrome"
     },
     {
       "key": "username",
@@ -35,95 +24,13 @@
       "key": "password",
       "label": "password",
       "type": "password",
-      "help": "Navidrome account password (stored in plaintext on this device; use HTTPS)"
-    },
-    {
-      "key": "authMode",
-      "label": "Authentication",
-      "type": "select",
-      "help": "Automatic uses OpenSubsonic API key when filled, otherwise salted token authentication",
-      "options": [
-        { "value": "auto", "label": "Automatic" },
-        { "value": "token", "label": "Token (salted MD5)" },
-        { "value": "password", "label": "Legacy password" },
-        { "value": "apiKey", "label": "OpenSubsonic API Key" }
-      ]
-    },
-    {
-      "key": "apiKey",
-      "label": "API Key",
-      "type": "password",
-      "help": "Optional OpenSubsonic API key. Leave empty to sign in with username and password"
-    },
-    {
-      "key": "transcodeFormat",
-      "label": "Transcode format",
-      "type": "select",
-      "help": "Format used for Standard and High quality when transcoding is needed",
-      "options": [
-        { "value": "mp3", "label": "MP3 (most compatible)" },
-        { "value": "aac", "label": "AAC" },
-        { "value": "opus", "label": "Opus (Ogg)" }
-      ]
-    },
-    {
-      "key": "losslessFormat",
-      "label": "Lossless playback",
-      "type": "select",
-      "help": "Original streams the exact file; Convert to FLAC transcodes everything to FLAC (also helps MusicPipe lossless imports)",
-      "options": [
-        { "value": "raw", "label": "Original file (Raw)" },
-        { "value": "flac", "label": "Convert to FLAC" }
-      ]
-    },
-    {
-      "key": "highBitrate",
-      "label": "High quality max bitrate",
-      "type": "select",
-      "help": "Maximum bitrate for High quality",
-      "options": [
-        { "value": "320", "label": "320 kbps" },
-        { "value": "256", "label": "256 kbps" },
-        { "value": "192", "label": "192 kbps" }
-      ]
-    },
-    {
-      "key": "standardBitrate",
-      "label": "Standard quality max bitrate",
-      "type": "select",
-      "help": "Maximum bitrate for Standard quality",
-      "options": [
-        { "value": "128", "label": "128 kbps" },
-        { "value": "96", "label": "96 kbps" },
-        { "value": "64", "label": "64 kbps" }
-      ]
+      "help": "Navidrome account password (use HTTPS)"
     },
     {
       "key": "externalLyrics",
-      "label": "External lyrics fallback",
-      "type": "select",
-      "help": "Use LRCLIB when Navidrome has no lyrics for a song. External lyrics are optional and require network access to lrclib.net",
-      "options": [
-        { "value": "lrclib", "label": "LRCLIB (enabled)" },
-        { "value": "off", "label": "Off (server lyrics only)" }
-      ]
-    },
-    {
-      "key": "lyricsSeparator",
-      "label": "Lyrics translation separator",
-      "help": "If original and translated lyrics share a line, split on this separator (e.g. - or ／). Leave empty to disable"
-    },
-    {
-      "key": "mediaCookie",
-      "label": "Media Cookie header (optional)",
-      "type": "password",
-      "help": "Sent on cover and audio requests to your server when behind an auth proxy. Leave empty unless needed"
-    },
-    {
-      "key": "mediaAuthorization",
-      "label": "Media Authorization header (optional)",
-      "type": "password",
-      "help": "Sent on cover and audio requests (e.g. Basic ... or Bearer ...). Leave empty unless needed"
+      "label": "External lyrics (LRCLIB)",
+      "type": "boolean",
+      "help": "When enabled, fetch lyrics from LRCLIB if your server has none. Turn off to use server lyrics only"
     }
   ],
   "navigation": [
@@ -131,7 +38,6 @@
     { "title": "Albums", "page": "albums", "icon": "album" },
     { "title": "Artists", "page": "artists", "icon": "artist" },
     { "title": "Genres", "page": "genres", "icon": "note" },
-    { "title": "Decades", "page": "decades", "icon": "calendar" },
     { "title": "Playlists", "page": "playlists-page", "icon": "playlist" },
     { "title": "Favorite songs", "builtin": "liked" },
     { "title": "Favorite albums", "builtin": "savedAlbums" },

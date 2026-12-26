@@ -1,8 +1,8 @@
 // Playlists, likes, saved albums, follows and listening history.
 
-import { LIKED_PLAYLIST_ID, PAGE_SIZE, fail, invalidate, list, setting, t } from "./config.js";
+import { LIKED_PLAYLIST_ID, PAGE_SIZE, cached, fail, invalidate, list, setting, t } from "./config.js";
 import { toAlbum, toPlaylist, toTrack } from "./mappers.js";
-import { optionalRequest, request, withStarredCache } from "./subsonic.js";
+import { request } from "./subsonic.js";
 
 let usernameCache = "";
 export async function currentUsername() {
@@ -16,19 +16,22 @@ export async function currentUsername() {
   return usernameCache;
 }
 
-export async function fetchPlaylists() {
-  const me = await currentUsername();
-  const data = await request("getPlaylists");
-  const all = list(data.playlists?.playlist).map((p) => toPlaylist(p, me));
-  return all;
+export function fetchPlaylists() {
+  return cached("playlists:list", 60 * 1000, async () => {
+    const me = await currentUsername();
+    const data = await request("getPlaylists");
+    return list(data.playlists?.playlist).map((p) => toPlaylist(p, me));
+  });
 }
 
-export async function fetchPlaylistEntries(id) {
-  const data = await request("getPlaylist", { id });
-  const p = data.playlist;
-  if (!p) throw fail("unavailable", t("Playlist not found or inaccessible.", "歌单不存在或无权访问。"));
-  const me = await currentUsername();
-  return { meta: toPlaylist(p, me), songs: list(p.entry) };
+export function fetchPlaylistEntries(id) {
+  return cached(`playlists:entries:${id}`, 60 * 1000, async () => {
+    const data = await request("getPlaylist", { id });
+    const p = data.playlist;
+    if (!p) throw fail("unavailable", t("Playlist not found or inaccessible.", "歌单不存在或无权访问。"));
+    const me = await currentUsername();
+    return { meta: toPlaylist(p, me), songs: list(p.entry) };
+  });
 }
 
 export async function getPlaylists() {
@@ -50,7 +53,7 @@ export async function getPlaylists() {
 export async function getPlaylist({ id }) {
   if (id === LIKED_PLAYLIST_ID) {
     const me = await currentUsername();
-    const starred = await withStarredCache(true);
+    const starred = await starredData();
     const tracks = list(starred.song).map(toTrack);
     return {
       id: LIKED_PLAYLIST_ID,
@@ -70,7 +73,7 @@ export async function getPlaylist({ id }) {
 export async function createPlaylist({ name }) {
   const clean = String(name || "").trim() || t("New Playlist", "新建歌单");
   const res = await request("createPlaylist", { name: clean });
-  invalidate("playlists");
+  invalidatePlaylists();
   if (res.playlist) {
     const me = await currentUsername();
     return toPlaylist(res.playlist, me);
@@ -83,18 +86,13 @@ export async function createPlaylist({ name }) {
 export async function renamePlaylist({ id, name }) {
   if (id === LIKED_PLAYLIST_ID) throw fail("unavailable", t("Liked Songs cannot be renamed.", "「喜欢的音乐」不支持重命名。"));
   await request("updatePlaylist", { playlistId: id, name: String(name || "").trim() });
+  invalidatePlaylists(id);
 }
 
 export async function deletePlaylist({ id }) {
   if (id === LIKED_PLAYLIST_ID) throw fail("unavailable", t("Liked Songs cannot be deleted.", "「喜欢的音乐」不支持删除。"));
   await request("deletePlaylist", { id });
-}
-
-export async function savePlaylist({ id, on }) {
-  // Subsonic has no distinct "follow playlist" primitive; saved shared playlists
-  // appear in getPlaylists automatically. Mirror into a collection playlist if requested.
-  if (id === LIKED_PLAYLIST_ID) return;
-  // No-op on server; MyGo uses saved flag from playlist metadata for display.
+  invalidatePlaylists(id);
 }
 
 export async function addToPlaylist({ id, trackIds }) {
@@ -106,6 +104,7 @@ export async function addToPlaylist({ id, trackIds }) {
   for (let i = 0; i < ids.length; i += 200) {
     await request("updatePlaylist", { playlistId: id, songIdToAdd: ids.slice(i, i + 200) });
   }
+  invalidatePlaylists(id);
 }
 
 export async function removeFromPlaylist({ id, trackIds }) {
@@ -127,6 +126,7 @@ export async function removeFromPlaylist({ id, trackIds }) {
   for (let i = 0; i < removeIndices.length; i += 200) {
     await request("updatePlaylist", { playlistId: id, songIndexToRemove: removeIndices.slice(i, i + 200) });
   }
+  invalidatePlaylists(id);
 }
 
 // Move a playlist track by reordering the full entry list via createPlaylist(playlistId, songId...).
@@ -145,11 +145,12 @@ export async function movePlaylistTrack({ id, from, to }) {
   for (let i = 0; i < ids.length; i += 400) {
     await request("createPlaylist", { playlistId: id, songId: ids.slice(i, i + 400) });
   }
+  invalidatePlaylists(id);
 }
 
 // Likes / stars.
-async function starredData(force = false) {
-  return withStarredCache(force);
+function starredData() {
+  return cached("starred:all", 30 * 1000, async () => (await request("getStarred2")).starred2 || {});
 }
 
 export async function liked({ offset = 0 } = {}) {
@@ -167,16 +168,30 @@ export async function isLiked({ ids } = {}) {
   return out;
 }
 
+function invalidatePlaylists(id) {
+  invalidate("playlists");
+  if (id) invalidate(`playlists:entries:${id}`);
+  invalidate("page:");
+}
+
+function invalidateStars() {
+  invalidate("starred");
+  invalidate("page:");
+}
+
 export async function like({ id, on }) {
   await request(on ? "star" : "unstar", { id });
+  invalidateStars();
 }
 
 export async function saveAlbum({ id, on }) {
   await request(on ? "star" : "unstar", { albumId: id });
+  invalidateStars();
 }
 
 export async function followArtist({ id, on }) {
   await request(on ? "star" : "unstar", { artistId: id });
+  invalidateStars();
 }
 
 export async function savedAlbums({ offset = 0 } = {}) {

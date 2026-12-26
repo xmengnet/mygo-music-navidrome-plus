@@ -1,7 +1,7 @@
 // Lyrics: OpenSubsonic enhanced/structured lyrics (word timing when present), legacy LRC,
 // translation alignment, custom translation separator, and optional LRCLIB fallback.
 
-import { list, setting, t } from "./config.js";
+import { externalLyricsEnabled, list, t } from "./config.js";
 import { optionalRequest, request } from "./subsonic.js";
 
 function xmlDecode(s) {
@@ -236,8 +236,7 @@ function applySeparatorToLrc(lrc, separator) {
 }
 
 async function externalLyrics(song) {
-  const provider = setting("externalLyrics", "lrclib").toLowerCase();
-  if (provider === "off" || provider === "none") return null;
+  if (!externalLyricsEnabled()) return null;
   try {
     const u = new URL("https://lrclib.net/api/get");
     u.searchParams.set("track_name", song.title || "");
@@ -253,7 +252,7 @@ async function externalLyrics(song) {
       const data = await res.json();
       if (!data) return null;
       if (data.syncedLyrics) {
-        return mergeLrcAndTranslation(data.syncedLyrics, "", setting("lyricsSeparator"));
+        return mergeLrcAndTranslation(data.syncedLyrics, "", "");
       }
       if (data.plainLyrics) {
         return { lrc: data.plainLyrics };
@@ -266,7 +265,7 @@ async function externalLyrics(song) {
 }
 
 export async function lyrics({ id }) {
-  const sep = setting("lyricsSeparator");
+  const sep = "";
   try {
     const data = await optionalRequest("getLyricsBySongId", { id, enhanced: true });
     const structured = data?.lyricsList?.structuredLyrics;

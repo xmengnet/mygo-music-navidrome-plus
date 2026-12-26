@@ -1,10 +1,10 @@
-// Audio stream URL resolution: quality mapping, transcode format selection, ReplayGain and headers.
+// Audio stream URL resolution: follows MyGo's system audio quality setting
+// (standard -> 128k MP3, high -> 320k MP3, lossless -> original raw stream).
 
-import { fail, setting, t } from "./config.js";
+import { fail, t } from "./config.js";
 import { buildUrl, request } from "./subsonic.js";
 import { streamForStation } from "./radio.js";
 
-// MyGo qualities: standard | high | lossless. Also accept MusicPipe's standard/higher/exhigh/lossless/hires.
 export function normalizeQuality(q) {
   const s = String(q || "").toLowerCase();
   if (s === "lossless" || s === "hires") return "lossless";
@@ -26,7 +26,6 @@ export function streamTypeForSuffix(suffix) {
     aac: { type: "aac", nativeLossless: false, supported: true },
   };
   if (map[s]) return map[s];
-  // Unknown or unsupported raw container (ape, wma, wv, dsf...): must transcode on the server.
   return { type: "mp3", nativeLossless: false, supported: false };
 }
 
@@ -46,7 +45,6 @@ function parseReplayGain(song) {
 }
 
 export async function stream({ id, quality = "high" }) {
-  // Internet radio pseudo-track: id encodes internet radio station.
   const stStation = await streamForStation({ id });
   if (stStation) {
     const u = new URL(stStation.streamUrl);
@@ -65,60 +63,43 @@ export async function stream({ id, quality = "high" }) {
   const info = streamTypeForSuffix(song.suffix);
   const rg = parseReplayGain(song);
 
-  // Allow overriding transcode behavior via plugin settings.
-  const losslessFormat = setting("losslessFormat", "raw").toLowerCase(); // raw | mp3 | flac | alac
-  const transcodeFormat = setting("transcodeFormat", "mp3").toLowerCase(); // mp3 | aac | opus
-
+  // Lossless follows the original file (flac, wav, alac/m4a...), falling back to FLAC transcode
+  // only for containers MyGo cannot decode or formats not natively lossless.
   if (q === "lossless") {
-    if (losslessFormat === "raw" || losslessFormat === "") {
-      // Raw is great when the player can decode it; otherwise fall back to FLAC transcode.
-      if (info.supported) {
-        const direct = buildUrl("stream", { id, format: "raw" });
-        return {
-          url: direct,
-          type: info.type,
-          quality: info.nativeLossless ? "lossless" : "high",
-          bitRate: Number(song.bitRate) || undefined,
-          size: Number(song.size) || undefined,
-          gain: rg.gain || undefined,
-          peak: rg.peak || undefined,
-        };
-      }
-      // Unsupported raw container (e.g. wma/ape): ask server for FLAC or MP3.
-      const flacUrl = buildUrl("stream", { id, format: "flac", maxBitRate: 0 });
-      return { url: flacUrl, type: "flac", quality: "lossless", bitRate: Number(song.bitRate) || undefined };
+    if (info.nativeLossless || info.supported) {
+      return {
+        url: buildUrl("stream", { id, format: "raw" }),
+        type: info.type,
+        quality: info.nativeLossless ? "lossless" : "high",
+        bitRate: Number(song.bitRate) || undefined,
+        size: Number(song.size) || undefined,
+        gain: rg.gain || undefined,
+        peak: rg.peak || undefined,
+      };
     }
-    if (losslessFormat === "flac") {
-      return { url: buildUrl("stream", { id, format: "flac", maxBitRate: 0 }), type: "flac", quality: "lossless" };
-    }
-    // Lossy fallback requested explicitly by user setting
+    return {
+      url: buildUrl("stream", { id, format: "flac" }),
+      type: "flac",
+      quality: "lossless",
+    };
   }
 
-  // Standard / High (and fallback transcodes)
-  let format = transcodeFormat;
-  if (!["mp3", "aac", "opus"].includes(format)) format = "mp3";
-  const maxBitRate = q === "standard"
-    ? Number(setting("standardBitrate", "128")) || 128
-    : Number(setting("highBitrate", "320")) || 320;
-
-  // If source is already MP3/AAC at or below the requested bitrate, format=raw avoids server transcoding.
-  if (song.suffix === "mp3" && format === "mp3" && song.bitRate && Number(song.bitRate) <= maxBitRate) {
+  // Standard -> max 128 kbps, High -> max 320 kbps MP3.
+  const maxBitRate = q === "standard" ? 128 : 320;
+  if (song.suffix === "mp3" && song.bitRate && Number(song.bitRate) <= maxBitRate) {
     return {
       url: buildUrl("stream", { id, format: "raw" }),
       type: "mp3",
-      quality: "high",
+      quality: q === "standard" ? "standard" : "high",
       bitRate: Number(song.bitRate),
       size: Number(song.size) || undefined,
       gain: rg.gain || undefined,
       peak: rg.peak || undefined,
     };
   }
-
-  const url = buildUrl("stream", { id, format, maxBitRate });
-  const outType = format === "opus" ? "ogg" : format === "aac" ? "aac" : format;
   return {
-    url,
-    type: outType,
+    url: buildUrl("stream", { id, format: "mp3", maxBitRate }),
+    type: "mp3",
     quality: q === "standard" ? "standard" : "high",
     bitRate: maxBitRate,
   };

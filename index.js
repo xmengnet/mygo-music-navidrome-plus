@@ -24,6 +24,11 @@ function setting(key, fallback = "") {
   if (raw === void 0 || raw === null || raw === "") return fallback;
   return String(raw);
 }
+function externalLyricsEnabled() {
+  const raw = (host.setting("externalLyrics") || "").toString().trim().toLowerCase();
+  if (raw === "") return true;
+  return raw === "true" || raw === "1" || raw === "yes";
+}
 function getConfig() {
   const rawServer = setting("server").trim();
   if (!rawServer) throw fail("setup", t("Enter your Navidrome server URL in plugin settings.", "\u8BF7\u5728\u63D2\u4EF6\u8BBE\u7F6E\u4E2D\u586B\u5199 Navidrome \u670D\u52A1\u5668\u5730\u5740\u3002"));
@@ -39,22 +44,9 @@ function getConfig() {
   const server = rawServer.replace(/\/+$/, "");
   const username = setting("username").trim();
   const password = host.setting("password") || "";
-  const apiKey = setting("apiKey").trim();
-  const authMode = setting("authMode", "auto");
-  if (authMode === "apiKey" && !apiKey) {
-    throw fail("setup", t("Enter an API key or switch sign-in method to password/token.", "\u8BF7\u586B\u5199 API Key\uFF0C\u6216\u5C06\u8BA4\u8BC1\u65B9\u5F0F\u6539\u4E3A\u4EE4\u724C/\u5BC6\u7801\u3002"));
-  }
-  if (!username && authMode !== "apiKey") {
-    throw fail("setup", t("Enter your username in plugin settings.", "\u8BF7\u5728\u63D2\u4EF6\u8BBE\u7F6E\u4E2D\u586B\u5199\u7528\u6237\u540D\u3002"));
-  }
-  if (authMode !== "apiKey" && !apiKey && !password) {
-    throw fail("setup", t("Enter your password or API key in plugin settings.", "\u8BF7\u5728\u63D2\u4EF6\u8BBE\u7F6E\u4E2D\u586B\u5199\u5BC6\u7801\u6216 API Key\u3002"));
-  }
-  if ((authMode === "auto" || authMode === "apiKey") && apiKey) {
-    return { server, username, password, apiKey, mode: "apiKey" };
-  }
-  const mode = authMode === "password" ? "password" : "token";
-  return { server, username, password, apiKey, mode };
+  if (!username) throw fail("setup", t("Enter your username in plugin settings.", "\u8BF7\u5728\u63D2\u4EF6\u8BBE\u7F6E\u4E2D\u586B\u5199\u7528\u6237\u540D\u3002"));
+  if (!password) throw fail("setup", t("Enter your password in plugin settings.", "\u8BF7\u5728\u63D2\u4EF6\u8BBE\u7F6E\u4E2D\u586B\u5199\u5BC6\u7801\u3002"));
+  return { server, username, password, mode: "token" };
 }
 var cache = /* @__PURE__ */ new Map();
 function cached(key, ttlMs, producer) {
@@ -178,47 +170,53 @@ async function optionalRequest(method, params = {}, options = {}) {
     return null;
   }
 }
-function withStarredCache(force = false) {
-  return request("getStarred2").then((d) => d.starred2 || {});
-}
 
 // src/mappers.js
-function configSafe() {
-  try {
-    return getConfig();
-  } catch {
-    return null;
-  }
+function str(v) {
+  return v === void 0 || v === null ? "" : String(v);
 }
-function toArtist(a) {
-  if (!a) return { id: "", name: "" };
-  const coverId = a.coverArt || (a.id && !a.imageAbsent && a.imageUrl !== null ? `ar-${a.id}` : "");
+function toArtistStrict(a) {
+  if (typeof a === "string") return { id: "", name: a };
+  if (!a || typeof a !== "object") return { id: "", name: str(a) };
+  const id = str(a.id);
+  const coverId = a.coverArt || (id && !a.imageAbsent ? `ar-${id}` : "");
   const out = {
-    id: String(a.id || ""),
-    name: a.name || a.artist || ""
+    id,
+    name: str(a.name || a.artist)
   };
-  const img = a.imageUrl || (coverId ? coverUrl(coverId) : "");
+  const img = typeof a.imageUrl === "string" ? a.imageUrl : coverId ? coverUrl(coverId) : "";
   if (img && !a.imageAbsent) out.imageUrl = img;
   if (a.starred || a.following) out.following = true;
   return out;
 }
+function toArtist(a) {
+  return toArtistStrict(a);
+}
 function mapArtists(s) {
-  const multi = list(s.artists || s.albumArtists);
-  if (multi.length) return multi.map(toArtist);
-  if (s.artist) return [{ id: String(s.artistId || ""), name: s.artist }];
+  const multi = list(s.artists).map(toArtistStrict).filter((a) => a.name);
+  if (multi.length) return multi;
+  if (s.artist) return [{ id: str(s.artistId), name: str(s.artist) }];
   return [];
 }
+function releasedText(a) {
+  if (a.year !== void 0 && a.year !== null && Number(a.year) > 0) return String(Math.trunc(Number(a.year)));
+  const rd = a.releaseDate;
+  if (typeof rd === "string" && /^\d{4}/.test(rd)) return rd.slice(0, 10);
+  if (rd && typeof rd === "object" && Number(rd.year) > 0) return String(Math.trunc(Number(rd.year)));
+  return "";
+}
 function toAlbum(a) {
-  if (!a) return { id: "", name: "" };
-  const artists = list(a.artists).length ? list(a.artists).map(toArtist) : a.artist ? [{ id: String(a.artistId || ""), name: a.artist }] : [];
+  if (!a || typeof a !== "object") return { id: "", name: str(a) };
+  const artists = list(a.artists).map(toArtistStrict).filter((x) => x.name);
+  const finalArtists = artists.length ? artists : a.artist ? [{ id: str(a.artistId), name: str(a.artist) }] : [];
   const out = {
-    id: String(a.id || ""),
-    name: a.name || a.title || "",
-    artists
+    id: str(a.id),
+    name: str(a.name || a.title),
+    artists: finalArtists
   };
-  if (a.coverArt) out.imageUrl = coverUrl(a.coverArt);
-  if (a.year) out.released = a.releaseDate ? String(a.releaseDate).slice(0, 10) : String(a.year);
-  else if (a.releaseDate) out.released = String(a.releaseDate).slice(0, 10);
+  if (a.coverArt) out.imageUrl = coverUrl(str(a.coverArt));
+  const rel = releasedText(a);
+  if (rel) out.released = rel;
   if (a.starred) out.saved = true;
   return out;
 }
@@ -232,31 +230,30 @@ function toTrack(s) {
     year: s.year
   }) : { id: "", name: "" };
   const out = {
-    id: String(s.id),
-    name: s.title || s.name || "",
+    id: str(s.id),
+    name: str(s.title || s.name),
     artists: mapArtists(s),
     album: album2,
     duration: Math.round((Number(s.duration) || 0) * 1e3)
   };
-  const cfg = configSafe();
-  if (cfg) out.url = `${cfg.server}/app/#/song/${encodeURIComponent(String(s.id))}/show`;
   if (s.missing || s.unavailable) out.unavailable = true;
   return out;
 }
 function toPlaylist(p, currentUsername2 = "") {
-  const mine = Boolean(p.owner) && p.owner === currentUsername2;
+  const owner = str(p.owner);
+  const mine = Boolean(owner) && owner === currentUsername2;
   const out = {
-    id: String(p.id),
-    name: p.name || "",
-    owner: p.owner || currentUsername2 || "",
+    id: str(p.id),
+    name: str(p.name),
+    owner,
     trackCount: Number(p.songCount) || 0
   };
-  if (p.coverArt) out.imageUrl = coverUrl(p.coverArt);
-  if (p.comment) out.description = p.comment;
+  if (p.coverArt) out.imageUrl = coverUrl(str(p.coverArt));
+  if (p.comment) out.description = str(p.comment);
   if (mine) {
     out.mine = true;
     out.saved = true;
-  } else if (p.owner) {
+  } else if (owner) {
     out.saved = true;
   }
   return out;
@@ -272,9 +269,6 @@ var ARTIST_PREFIX = `${PREFIX}artist:`;
 var GENRE_PREFIX = `${PREFIX}genre:`;
 var TRACK_PREFIX = `${PREFIX}track:`;
 var encodePart = (v) => encodeURIComponent(String(v));
-function genreRadioId(genre) {
-  return `${GENRE_PREFIX}${encodePart(genre)}`;
-}
 function dedupeTracks(tracks, limit = 50) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
@@ -437,18 +431,21 @@ async function currentUsername() {
   }
   return usernameCache;
 }
-async function fetchPlaylists() {
-  const me = await currentUsername();
-  const data = await request("getPlaylists");
-  const all = list(data.playlists?.playlist).map((p) => toPlaylist(p, me));
-  return all;
+function fetchPlaylists() {
+  return cached("playlists:list", 60 * 1e3, async () => {
+    const me = await currentUsername();
+    const data = await request("getPlaylists");
+    return list(data.playlists?.playlist).map((p) => toPlaylist(p, me));
+  });
 }
-async function fetchPlaylistEntries(id) {
-  const data = await request("getPlaylist", { id });
-  const p = data.playlist;
-  if (!p) throw fail("unavailable", t("Playlist not found or inaccessible.", "\u6B4C\u5355\u4E0D\u5B58\u5728\u6216\u65E0\u6743\u8BBF\u95EE\u3002"));
-  const me = await currentUsername();
-  return { meta: toPlaylist(p, me), songs: list(p.entry) };
+function fetchPlaylistEntries(id) {
+  return cached(`playlists:entries:${id}`, 60 * 1e3, async () => {
+    const data = await request("getPlaylist", { id });
+    const p = data.playlist;
+    if (!p) throw fail("unavailable", t("Playlist not found or inaccessible.", "\u6B4C\u5355\u4E0D\u5B58\u5728\u6216\u65E0\u6743\u8BBF\u95EE\u3002"));
+    const me = await currentUsername();
+    return { meta: toPlaylist(p, me), songs: list(p.entry) };
+  });
 }
 async function getPlaylists() {
   const all = await fetchPlaylists();
@@ -467,7 +464,7 @@ async function getPlaylists() {
 async function getPlaylist({ id }) {
   if (id === LIKED_PLAYLIST_ID) {
     const me = await currentUsername();
-    const starred = await withStarredCache(true);
+    const starred = await starredData();
     const tracks = list(starred.song).map(toTrack);
     return {
       id: LIKED_PLAYLIST_ID,
@@ -486,7 +483,7 @@ async function getPlaylist({ id }) {
 async function createPlaylist({ name }) {
   const clean = String(name || "").trim() || t("New Playlist", "\u65B0\u5EFA\u6B4C\u5355");
   const res = await request("createPlaylist", { name: clean });
-  invalidate("playlists");
+  invalidatePlaylists();
   if (res.playlist) {
     const me = await currentUsername();
     return toPlaylist(res.playlist, me);
@@ -498,13 +495,12 @@ async function createPlaylist({ name }) {
 async function renamePlaylist({ id, name }) {
   if (id === LIKED_PLAYLIST_ID) throw fail("unavailable", t("Liked Songs cannot be renamed.", "\u300C\u559C\u6B22\u7684\u97F3\u4E50\u300D\u4E0D\u652F\u6301\u91CD\u547D\u540D\u3002"));
   await request("updatePlaylist", { playlistId: id, name: String(name || "").trim() });
+  invalidatePlaylists(id);
 }
 async function deletePlaylist({ id }) {
   if (id === LIKED_PLAYLIST_ID) throw fail("unavailable", t("Liked Songs cannot be deleted.", "\u300C\u559C\u6B22\u7684\u97F3\u4E50\u300D\u4E0D\u652F\u6301\u5220\u9664\u3002"));
   await request("deletePlaylist", { id });
-}
-async function savePlaylist({ id, on }) {
-  if (id === LIKED_PLAYLIST_ID) return;
+  invalidatePlaylists(id);
 }
 async function addToPlaylist({ id, trackIds }) {
   if (id === LIKED_PLAYLIST_ID) {
@@ -515,6 +511,7 @@ async function addToPlaylist({ id, trackIds }) {
   for (let i = 0; i < ids.length; i += 200) {
     await request("updatePlaylist", { playlistId: id, songIdToAdd: ids.slice(i, i + 200) });
   }
+  invalidatePlaylists(id);
 }
 async function removeFromPlaylist({ id, trackIds }) {
   if (id === LIKED_PLAYLIST_ID) {
@@ -533,6 +530,7 @@ async function removeFromPlaylist({ id, trackIds }) {
   for (let i = 0; i < removeIndices.length; i += 200) {
     await request("updatePlaylist", { playlistId: id, songIndexToRemove: removeIndices.slice(i, i + 200) });
   }
+  invalidatePlaylists(id);
 }
 async function movePlaylistTrack({ id, from, to }) {
   const { songs } = await fetchPlaylistEntries(id);
@@ -549,9 +547,10 @@ async function movePlaylistTrack({ id, from, to }) {
   for (let i = 0; i < ids.length; i += 400) {
     await request("createPlaylist", { playlistId: id, songId: ids.slice(i, i + 400) });
   }
+  invalidatePlaylists(id);
 }
-async function starredData(force = false) {
-  return withStarredCache(force);
+function starredData() {
+  return cached("starred:all", 30 * 1e3, async () => (await request("getStarred2")).starred2 || {});
 }
 async function liked({ offset = 0 } = {}) {
   const s = await starredData();
@@ -566,14 +565,26 @@ async function isLiked({ ids } = {}) {
   for (const id of list(ids)) out[String(id)] = set.has(String(id));
   return out;
 }
+function invalidatePlaylists(id) {
+  invalidate("playlists");
+  if (id) invalidate(`playlists:entries:${id}`);
+  invalidate("page:");
+}
+function invalidateStars() {
+  invalidate("starred");
+  invalidate("page:");
+}
 async function like({ id, on }) {
   await request(on ? "star" : "unstar", { id });
+  invalidateStars();
 }
 async function saveAlbum({ id, on }) {
   await request(on ? "star" : "unstar", { albumId: id });
+  invalidateStars();
 }
 async function followArtist({ id, on }) {
   await request(on ? "star" : "unstar", { artistId: id });
+  invalidateStars();
 }
 async function savedAlbums({ offset = 0 } = {}) {
   const s = await starredData();
@@ -619,114 +630,101 @@ async function getLikedArtistIds() {
 }
 
 // src/browse.js
-var ALBUM_SORTS = [
-  { key: "newest", label: () => t("Recently Added", "\u6700\u8FD1\u6DFB\u52A0") },
-  { key: "recent", label: () => t("Recently Played", "\u6700\u8FD1\u64AD\u653E") },
-  { key: "frequent", label: () => t("Most Played", "\u6700\u591A\u64AD\u653E") },
-  { key: "alphabeticalByName", label: () => t("Name", "\u6309\u540D\u79F0") },
-  { key: "random", label: () => t("Random", "\u968F\u673A\u53D1\u73B0") },
-  { key: "starred", label: () => t("Favorites", "\u6211\u559C\u6B22\u7684") }
-];
-function pageLinks(offset, hasMore, prefix, prevLabel = t("Previous", "\u4E0A\u4E00\u9875"), nextLabel = t("Next", "\u4E0B\u4E00\u9875")) {
+function pageLinks(offset, hasMore, prefix) {
   const links = [];
   if (offset > 0) {
     const prevOffset = Math.max(0, offset - PAGE_SIZE);
-    links.push({ title: prevLabel, page: prevOffset === 0 ? prefix : `${prefix}:${prevOffset}` });
+    links.push({ title: t("Previous page", "\u4E0A\u4E00\u9875"), page: prevOffset === 0 ? prefix : `${prefix}:${prevOffset}` });
   }
   if (hasMore) {
-    links.push({ title: nextLabel, page: `${prefix}:${offset + PAGE_SIZE}` });
+    links.push({ title: t("Next page", "\u4E0B\u4E00\u9875"), page: `${prefix}:${offset + PAGE_SIZE}` });
   }
   return links;
 }
-async function home() {
-  const [newest, recentAlbums, frequent, starred, random, allPlaylists, dailyTracks] = await Promise.all([
-    request("getAlbumList2", { type: "newest", size: 18 }),
-    request("getAlbumList2", { type: "recent", size: 18 }),
-    request("getAlbumList2", { type: "frequent", size: 18 }),
-    request("getAlbumList2", { type: "starred", size: 12 }),
-    request("getAlbumList2", { type: "random", size: 18 }),
-    fetchPlaylists(),
-    dailyPicksTracks(20)
-  ]);
-  const favAlbums = list(starred.albumList2?.album).map(toAlbum);
-  const myPlaylists = allPlaylists.filter((p) => p.mine).slice(0, 12);
-  const sections = [];
-  if (dailyTracks.length) {
-    sections.push({
-      title: t("Daily Picks", "\u6BCF\u65E5\u63A8\u8350"),
-      pageTitle: t("Daily Picks", "\u6BCF\u65E5\u63A8\u8350"),
-      subtitle: t("Picked from your favourites and library", "\u4ECE\u4F60\u7684\u559C\u597D\u4E0E\u66F2\u5E93\u4E2D\u7CBE\u9009"),
-      tracks: dailyTracks,
-      morePage: "daily"
-    });
-  }
-  sections.push(
-    { title: t("Recently Played", "\u6700\u8FD1\u64AD\u653E"), albums: list(recentAlbums.albumList2?.album).map(toAlbum), morePage: "albums:recent" },
-    { title: t("Recently Added", "\u6700\u8FD1\u6DFB\u52A0"), albums: list(newest.albumList2?.album).map(toAlbum), morePage: "albums:newest" },
-    { title: t("Most Played", "\u6700\u591A\u64AD\u653E"), albums: list(frequent.albumList2?.album).map(toAlbum), morePage: "albums:frequent" },
-    { title: t("Random Discovery", "\u968F\u673A\u53D1\u73B0"), albums: list(random.albumList2?.album).map(toAlbum), morePage: "discover" },
-    { title: t("Favorite Albums", "\u6211\u559C\u6B22\u7684\u4E13\u8F91"), albums: favAlbums },
-    { title: t("My Playlists", "\u6211\u7684\u6B4C\u5355"), playlists: myPlaylists },
-    {
-      title: t("Explore", "\u63A2\u7D22\u97F3\u4E50\u5E93"),
-      links: [
-        { title: t("All Albums", "\u5168\u90E8\u4E13\u8F91"), subtitle: t("Browse sorted albums", "\u6309\u4E0D\u540C\u6392\u5E8F\u6D4F\u89C8\u4E13\u8F91"), page: "albums" },
-        { title: t("Artists", "\u827A\u4EBA"), subtitle: t("All artists in your library", "\u6D4F\u89C8\u5E93\u5185\u5168\u90E8\u827A\u4EBA"), page: "artists" },
-        { title: t("Genres", "\u6D41\u6D3E"), subtitle: t("Browse music by genre", "\u6309\u97F3\u4E50\u6D41\u6D3E\u6D4F\u89C8"), page: "genres" },
-        { title: t("Decades", "\u5E74\u4EE3"), subtitle: t("From the 60s to today", "\u4ECE\u4E0A\u4E16\u7EAA 60 \u5E74\u4EE3\u5230\u5F53\u4EE3"), page: "decades" },
-        { title: t("Playlists", "\u6B4C\u5355"), subtitle: t("All playlists on the server", "\u670D\u52A1\u5668\u4E0A\u7684\u6240\u6709\u6B4C\u5355"), page: "playlists-page" }
-      ]
+function home() {
+  return cached("page:home", 60 * 1e3, async () => {
+    const [newest, recentAlbums, frequent, starred, allPlaylists, dailyTracks] = await Promise.all([
+      request("getAlbumList2", { type: "newest", size: 18 }),
+      request("getAlbumList2", { type: "recent", size: 18 }),
+      request("getAlbumList2", { type: "frequent", size: 18 }),
+      request("getAlbumList2", { type: "starred", size: 12 }),
+      fetchPlaylists(),
+      dailyPicksTracks(20)
+    ]);
+    const sections = [];
+    if (dailyTracks.length) {
+      sections.push({
+        title: t("Daily Picks", "\u6BCF\u65E5\u63A8\u8350"),
+        pageTitle: t("Daily Picks", "\u6BCF\u65E5\u63A8\u8350"),
+        subtitle: t("Picked from your favourites and library", "\u4ECE\u4F60\u7684\u559C\u597D\u4E0E\u66F2\u5E93\u4E2D\u7CBE\u9009"),
+        tracks: dailyTracks,
+        morePage: "daily"
+      });
     }
-  );
-  return { title: t("Discover", "\u53D1\u73B0\u97F3\u4E50"), sections };
+    sections.push(
+      { title: t("Recently Played", "\u6700\u8FD1\u64AD\u653E"), albums: list(recentAlbums.albumList2?.album).map(toAlbum), morePage: "recent-albums" },
+      { title: t("Recently Added", "\u6700\u8FD1\u6DFB\u52A0"), albums: list(newest.albumList2?.album).map(toAlbum), morePage: "newest-albums" },
+      { title: t("Most Played", "\u6700\u591A\u64AD\u653E"), albums: list(frequent.albumList2?.album).map(toAlbum), morePage: "frequent-albums" },
+      { title: t("Favorite Albums", "\u6211\u559C\u6B22\u7684\u4E13\u8F91"), albums: list(starred.albumList2?.album).map(toAlbum) },
+      { title: t("My Playlists", "\u6211\u7684\u6B4C\u5355"), playlists: allPlaylists.filter((p) => p.mine).slice(0, 12) }
+    );
+    return { title: t("Discover", "\u53D1\u73B0\u97F3\u4E50"), sections };
+  });
 }
-async function dailyPicksTracks(limit = 30) {
-  try {
-    const starred = (await request("getStarred2")).starred2 || {};
-    const likedSongs = list(starred.song);
-    const daySeed = Math.floor(Date.now() / 864e5);
-    let similars = [];
-    if (likedSongs.length) {
-      const seed = likedSongs[daySeed % likedSongs.length];
-      const sim = await optionalRequest("getSimilarSongs2", { id: seed.id, count: limit + 10 });
-      similars = list(sim?.similarSongs2?.song);
-    }
-    const rand = await request("getRandomSongs", { size: 40 });
-    const pool = [...similars, ...list(starred.song).slice(daySeed % 20, daySeed % 20 + 10), ...list(rand.randomSongs?.song)];
-    const seen = /* @__PURE__ */ new Set();
-    const out = [];
-    for (const s of pool) {
-      if (!s || !s.id || seen.has(String(s.id))) continue;
-      seen.add(String(s.id));
-      out.push(toTrack(s));
-      if (out.length >= limit) break;
-    }
-    return out;
-  } catch {
-    return [];
-  }
+function seededRandom(seed) {
+  let s = seed % 2147483647;
+  if (s <= 0) s += 2147483646;
+  return () => {
+    s = s * 16807 % 2147483647;
+    return (s - 1) / 2147483646;
+  };
 }
-async function loadArtistsPage({ offset = 0, sort = "name" } = {}) {
-  if (sort === "frequent" || sort === "random") {
-    const type = sort === "frequent" ? "frequent" : "random";
-    const albums = await request("getAlbumList2", { type, size: 100, offset });
-    const seen = /* @__PURE__ */ new Set();
-    const artists = [];
-    for (const al of list(albums.albumList2?.album)) {
-      for (const a of al.artists?.length ? al.artists : [{ id: al.artistId, name: al.artist }]) {
-        if (a.id && !seen.has(String(a.id))) {
-          seen.add(String(a.id));
-          artists.push({ id: String(a.id), name: a.name });
-        }
+function pickBySeed(arr, seed, count) {
+  const rand = seededRandom(seed);
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy.slice(0, count);
+}
+function dailyPicksTracks(limit = 30) {
+  const daySeed = Math.floor(Date.now() / 864e5);
+  return cached(`daily:${daySeed}:${limit}`, 30 * 60 * 1e3, async () => {
+    try {
+      const starred = (await request("getStarred2")).starred2 || {};
+      const likedSongs = list(starred.song);
+      let similars = [];
+      if (likedSongs.length) {
+        const seedTrack = likedSongs[daySeed % likedSongs.length];
+        const sim = await optionalRequest("getSimilarSongs2", { id: seedTrack.id, count: limit + 20 });
+        similars = list(sim?.similarSongs2?.song);
       }
+      const rand = await request("getRandomSongs", { size: 80 });
+      const pool = [...similars, ...likedSongs, ...list(rand.randomSongs?.song)];
+      const picked = pickBySeed(pool, daySeed, limit * 2);
+      const seen = /* @__PURE__ */ new Set();
+      const out = [];
+      for (const s of picked) {
+        if (!s || !s.id || seen.has(String(s.id))) continue;
+        seen.add(String(s.id));
+        out.push(toTrack(s));
+        if (out.length >= limit) break;
+      }
+      return out;
+    } catch {
+      return [];
     }
-    return { artists, more: false };
-  }
+  });
+}
+async function loadArtistsPage(offset) {
   const index = await cached("artists:index", 5 * 60 * 1e3, async () => {
     const d = await request("getArtists", {});
     const out = [];
     for (const idx of list(d.artists?.index)) {
-      for (const ar of list(idx.artist)) out.push({ id: String(ar.id), name: ar.name, coverArt: ar.coverArt, imageAbsent: ar.imageAbsent, albumCount: ar.albumCount, starred: ar.starred });
+      for (const ar of list(idx.artist)) {
+        out.push({ id: String(ar.id), name: ar.name, coverArt: ar.coverArt, imageAbsent: ar.imageAbsent, starred: ar.starred });
+      }
     }
     out.sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN", { sensitivity: "base" }));
     return out;
@@ -739,60 +737,51 @@ async function loadArtistsPage({ offset = 0, sort = "name" } = {}) {
     total: index.length
   };
 }
-async function browse({ page = "" } = {}) {
+async function albumListPage(pageKey, type, title, offset = 0, extraParams = {}) {
+  const d = await request("getAlbumList2", { type, size: PAGE_SIZE + 1, offset, ...extraParams });
+  const items = list(d.albumList2?.album);
+  const hasMore = items.length > PAGE_SIZE;
+  const links = pageLinks(offset, hasMore, pageKey);
+  return {
+    title,
+    subtitle: offset ? `${t("Page", "\u7B2C")} ${Math.floor(offset / PAGE_SIZE) + 1} ${t("page", "\u9875")}` : "",
+    sections: [
+      { albums: items.slice(0, PAGE_SIZE).map(toAlbum), empty: t("No albums here.", "\u6682\u65E0\u4E13\u8F91\u3002") },
+      ...links.length ? [{ links }] : []
+    ]
+  };
+}
+function browse({ page = "" } = {}) {
+  return cached(`page:${page}`, 60 * 1e3, () => buildBrowse(page));
+}
+async function buildBrowse(page) {
   if (!page) return home();
-  if (page === "albums" || page.startsWith("albums:")) {
-    const parts = page.split(":");
-    let sort = "newest";
-    let offset = 0;
-    if (parts.length === 2) {
-      const n = Number(parts[1]);
-      if (Number.isInteger(n) && n >= 0) offset = n;
-      else if (ALBUM_SORTS.some((s) => s.key === parts[1])) sort = parts[1];
-    } else if (parts.length >= 3) {
-      if (ALBUM_SORTS.some((s) => s.key === parts[1])) sort = parts[1];
-      offset = Math.max(0, Number(parts[2]) || 0);
-    }
-    const sortMeta = ALBUM_SORTS.find((s) => s.key === sort) || ALBUM_SORTS[0];
-    const params = { type: sort, size: PAGE_SIZE + 1, offset };
-    if (sort === "byYear") {
-      params.fromYear = 1900;
-      params.toYear = 2100;
-    }
-    const d = await request("getAlbumList2", params);
-    const items = list(d.albumList2?.album);
-    const hasMore = items.length > PAGE_SIZE && sort !== "starred";
-    const albums = items.slice(0, PAGE_SIZE).map(toAlbum);
-    const sortLinks = ALBUM_SORTS.map((s) => ({ title: s.label(), page: s.key === "newest" ? "albums" : `albums:${s.key}` }));
-    const links = pageLinks(offset, hasMore, sort === "newest" ? "albums" : `albums:${sort}`);
-    return {
-      title: t("Albums", "\u4E13\u8F91"),
-      subtitle: `${sortMeta.label()}${offset ? ` \xB7 ${t("Page", "\u7B2C")} ${Math.floor(offset / PAGE_SIZE) + 1} ${t("page", "\u9875")}` : ""}`,
-      sections: [
-        { title: t("Sort", "\u6392\u5E8F\u65B9\u5F0F"), links: sortLinks },
-        { albums, empty: t("No albums here.", "\u6682\u65E0\u4E13\u8F91\u3002") },
-        ...links.length ? [{ links }] : []
-      ]
-    };
+  if (page === "albums" || /^albums:\d+$/.test(page)) {
+    const offset = page === "albums" ? 0 : Number(page.split(":")[1]) || 0;
+    return albumListPage("albums", "alphabeticalByName", t("Albums", "\u4E13\u8F91"), offset);
+  }
+  if (page === "recent-albums" || /^recent-albums:\d+$/.test(page)) {
+    const offset = page === "recent-albums" ? 0 : Number(page.split(":")[1]) || 0;
+    return albumListPage("recent-albums", "recent", t("Recently Played", "\u6700\u8FD1\u64AD\u653E"), offset);
+  }
+  if (page === "newest-albums" || /^newest-albums:\d+$/.test(page)) {
+    const offset = page === "newest-albums" ? 0 : Number(page.split(":")[1]) || 0;
+    return albumListPage("newest-albums", "newest", t("Recently Added", "\u6700\u8FD1\u6DFB\u52A0"), offset);
+  }
+  if (page === "frequent-albums" || /^frequent-albums:\d+$/.test(page)) {
+    const offset = page === "frequent-albums" ? 0 : Number(page.split(":")[1]) || 0;
+    return albumListPage("frequent-albums", "frequent", t("Most Played", "\u6700\u591A\u64AD\u653E"), offset);
   }
   if (page === "daily") {
-    return { title: t("Daily Picks", "\u6BCF\u65E5\u63A8\u8350"), sections: [{ tracks: await dailyPicksTracks(50), empty: t("No recommendations today.", "\u6682\u65E0\u63A8\u8350\u3002") }] };
+    return { title: t("Daily Picks", "\u6BCF\u65E5\u63A8\u8350"), sections: [{ tracks: await dailyPicksTracks(20) }] };
   }
-  if (page === "artists" || page.startsWith("artists:")) {
-    const parts = page.split(":");
-    let sort = "name";
-    let offset = 0;
-    if (parts[1]) {
-      const n = Number(parts[1]);
-      if (Number.isInteger(n) && n >= 0) offset = n;
-      else sort = parts[1];
-    }
-    if (parts[2]) offset = Math.max(0, Number(parts[2]) || 0);
-    const res = await loadArtistsPage({ offset, sort });
+  if (page === "artists" || /^artists:\d+$/.test(page)) {
+    const offset = page === "artists" ? 0 : Number(page.split(":")[1]) || 0;
+    const res = await loadArtistsPage(offset);
     const links = pageLinks(offset, res.more, "artists");
     return {
       title: t("Artists", "\u827A\u4EBA"),
-      subtitle: `${t("Page", "\u7B2C")} ${Math.floor(offset / PAGE_SIZE) + 1} ${t("page", "\u9875")}${res.total ? ` \xB7 ${res.total} ${t("artists", "\u4F4D\u827A\u4EBA")}` : ""}`,
+      subtitle: res.total ? `${res.total} ${t("artists", "\u4F4D\u827A\u4EBA")}` : "",
       sections: [
         { artists: res.artists, empty: t("No artists in the library.", "\u66F2\u5E93\u4E2D\u6CA1\u6709\u827A\u4EBA\u3002") },
         ...links.length ? [{ links }] : []
@@ -812,7 +801,7 @@ async function browse({ page = "" } = {}) {
         links: genres.map((g) => ({
           title: g.value,
           subtitle: g.songCount ? `${g.songCount} ${t("songs", "\u9996\u6B4C\u66F2")}` : "",
-          page: `genre:${encodeURIComponent(g.value)}`
+          page: `genre:${encodeURIComponent(g.value)}:0`
         })),
         empty: t("No genres tagged in the library.", "\u66F2\u5E93\u8FD8\u6CA1\u6709\u6807\u8BB0\u6D41\u6D3E\u6807\u7B7E\u3002")
       }]
@@ -824,40 +813,15 @@ async function browse({ page = "" } = {}) {
     const offset = Math.max(0, Number(parts[2]) || 0);
     const [songs, albums] = await Promise.all([
       request("getSongsByGenre", { genre, count: PAGE_SIZE + 1, offset }),
-      request("getAlbumList2", { type: "byGenre", genre, size: 24, offset: 0 })
+      request("getAlbumList2", { type: "byGenre", genre, size: 18, offset: 0 })
     ]);
     const listSongs = list(songs.songsByGenre?.song);
     const links = pageLinks(offset, listSongs.length > PAGE_SIZE, `genre:${parts[1]}`);
     return {
       title: genre,
-      subtitle: t("Genre", "\u6D41\u6D3E"),
       sections: [
-        { title: t("Albums", "\u4E13\u8F91"), albums: list(albums.albumList2?.album).map(toAlbum) },
         { title: t("Songs", "\u6B4C\u66F2"), tracks: listSongs.slice(0, PAGE_SIZE).map(toTrack), empty: t("No songs in this genre.", "\u8BE5\u6D41\u6D3E\u4E0B\u6682\u65E0\u6B4C\u66F2\u3002") },
-        ...links.length ? [{ links }] : [],
-        { links: [{ title: t("Play genre on radio", "\u6536\u542C\u8BE5\u6D41\u6D3E\u7535\u53F0"), page: `radio-info:${encodeURIComponent(genreRadioId(genre))}` }] }
-      ]
-    };
-  }
-  if (page === "decades") {
-    const decades = [2020, 2010, 2e3, 1990, 1980, 1970, 1960];
-    return {
-      title: t("Decades", "\u5E74\u4EE3"),
-      sections: [{
-        links: decades.map((y) => ({ title: `${y}s`, subtitle: `${y} - ${y + 9}`, page: `decade:${y}` }))
-      }]
-    };
-  }
-  if (page.startsWith("decade:")) {
-    const startYear = Number(page.split(":")[1]) || 2e3;
-    const offset = Math.max(0, Number(page.split(":")[2]) || 0);
-    const d = await request("getAlbumList2", { type: "byYear", fromYear: startYear, toYear: startYear + 9, size: PAGE_SIZE + 1, offset });
-    const items = list(d.albumList2?.album);
-    const links = pageLinks(offset, items.length > PAGE_SIZE, `decade:${startYear}`);
-    return {
-      title: `${startYear}s`,
-      sections: [
-        { albums: items.slice(0, PAGE_SIZE).map(toAlbum), empty: t("No albums from this decade.", "\u8BE5\u5E74\u4EE3\u6682\u65E0\u4E13\u8F91\u3002") },
+        { title: t("Albums", "\u4E13\u8F91"), albums: list(albums.albumList2?.album).map(toAlbum) },
         ...links.length ? [{ links }] : []
       ]
     };
@@ -875,17 +839,20 @@ async function browse({ page = "" } = {}) {
     };
   }
   if (page === "discover") {
-    const [randAlbums, randSongs] = await Promise.all([
-      request("getAlbumList2", { type: "random", size: 30 }),
-      request("getRandomSongs", { size: 40 })
-    ]);
-    return {
-      title: t("Discover", "\u968F\u673A\u53D1\u73B0"),
-      sections: [
-        { title: t("Random Albums", "\u968F\u673A\u4E13\u8F91"), albums: list(randAlbums.albumList2?.album).map(toAlbum), morePage: "discover" },
-        { title: t("Random Songs", "\u968F\u673A\u6B4C\u66F2"), tracks: list(randSongs.randomSongs?.song).map(toTrack) }
-      ]
-    };
+    const slot = Math.floor(Date.now() / (5 * 60 * 1e3));
+    return cached(`discover:${slot}`, 5 * 60 * 1e3, async () => {
+      const [randAlbums, randSongs] = await Promise.all([
+        request("getAlbumList2", { type: "random", size: 24 }),
+        request("getRandomSongs", { size: 40 })
+      ]);
+      return {
+        title: t("Random Mix", "\u968F\u673A\u6F2B\u6E38"),
+        sections: [
+          { title: t("Random Songs", "\u968F\u673A\u6B4C\u66F2"), tracks: list(randSongs.randomSongs?.song).map(toTrack) },
+          { title: t("Random Albums", "\u968F\u673A\u4E13\u8F91"), albums: list(randAlbums.albumList2?.album).map(toAlbum) }
+        ]
+      };
+    });
   }
   if (page === "me") {
     const [accountRes, recentAlbums, frequentAlbums, starred, allPlaylists] = await Promise.all([
@@ -897,55 +864,39 @@ async function browse({ page = "" } = {}) {
     ]);
     const user = accountRes?.user || {};
     const st = starred.starred2 || {};
-    const sections = [
-      { title: t("Recently Played", "\u6700\u8FD1\u64AD\u653E"), albums: list(recentAlbums.albumList2?.album).map(toAlbum) },
-      { title: t("Most Played", "\u6700\u591A\u64AD\u653E"), albums: list(frequentAlbums.albumList2?.album).map(toAlbum) },
-      { title: t("Liked Songs", "\u559C\u6B22\u7684\u97F3\u4E50"), tracks: list(st.song).slice(0, 20).map(toTrack) },
-      { title: t("Favorite Albums", "\u559C\u6B22\u7684\u4E13\u8F91"), albums: list(st.album).slice(0, 20).map(toAlbum) },
-      { title: t("Favorite Artists", "\u559C\u6B22\u7684\u827A\u4EBA"), artists: list(st.artist).slice(0, 20).map(toArtist), morePage: "liked-artists" },
-      { title: t("My Playlists", "\u6211\u7684\u6B4C\u5355"), playlists: allPlaylists.filter((p) => p.mine) }
-    ];
     return {
-      title: user.username || setting("username") || t("My Page", "\u6211\u7684\u97F3\u4E50"),
-      imageUrl: avatarUrl(user.username || setting("username"), 300),
-      description: [user.email, user.scrobbleEnabled ? t("Scrobbling enabled", "\u5DF2\u5F00\u542F\u64AD\u653E\u4E0A\u62A5") : ""].filter(Boolean).join("\n"),
-      sections
+      title: user.username || t("My Page", "\u6211\u7684\u97F3\u4E50"),
+      imageUrl: avatarUrl(user.username || "", 300),
+      description: [user.email].filter(Boolean).join("\n"),
+      sections: [
+        { title: t("Recently Played", "\u6700\u8FD1\u64AD\u653E"), albums: list(recentAlbums.albumList2?.album).map(toAlbum) },
+        { title: t("Most Played", "\u6700\u591A\u64AD\u653E"), albums: list(frequentAlbums.albumList2?.album).map(toAlbum) },
+        { title: t("Liked Songs", "\u559C\u6B22\u7684\u97F3\u4E50"), tracks: list(st.song).slice(0, 20).map(toTrack) },
+        { title: t("Favorite Albums", "\u559C\u6B22\u7684\u4E13\u8F91"), albums: list(st.album).slice(0, 20).map(toAlbum) },
+        { title: t("Favorite Artists", "\u559C\u6B22\u7684\u827A\u4EBA"), artists: list(st.artist).slice(0, 20).map(toArtist), morePage: "liked-artists" },
+        { title: t("My Playlists", "\u6211\u7684\u6B4C\u5355"), playlists: allPlaylists.filter((p) => p.mine) }
+      ]
     };
   }
-  if (page.startsWith("radio-info:")) {
-    const radioId = decodeURIComponent(page.slice("radio-info:".length));
-    const tracks = await stationNext({ id: radioId });
-    return {
-      title: t("Station", "\u7535\u53F0"),
-      sections: [{ tracks: tracks.slice(0, 30) }]
-    };
-  }
-  if (page.startsWith("artist-top:")) {
-    const artistId = decodeURIComponent(page.slice("artist-top:".length));
-    const songs = await artistTopTracks(artistId);
-    return { title: t("Top Songs", "\u70ED\u95E8\u5355\u66F2"), sections: [{ tracks: songs }] };
-  }
-  throw failPage();
-}
-function failPage() {
   const err = new Error(t("Page not found.", "\u9875\u9762\u4E0D\u5B58\u5728\u3002"));
   err.code = "unavailable";
-  return err;
+  throw err;
 }
-async function album({ id }) {
-  const d = await request("getAlbum", { id });
-  const al = d.album;
-  if (!al) {
-    const err = new Error(t("Album not found.", "\u4E13\u8F91\u4E0D\u5B58\u5728\u3002"));
-    err.code = "unavailable";
-    throw err;
-  }
-  const songs = list(al.song);
-  const albumObj = toAlbum(al);
-  return {
-    album: albumObj,
-    tracks: songs.sort((a, b) => (Number(a.discNumber) || 1) - (Number(b.discNumber) || 1) || (Number(a.track) || 0) - (Number(b.track) || 0)).map(toTrack)
-  };
+function album({ id }) {
+  return cached(`album:${id}`, 120 * 1e3, async () => {
+    const d = await request("getAlbum", { id });
+    const al = d.album;
+    if (!al) {
+      const err = new Error(t("Album not found.", "\u4E13\u8F91\u4E0D\u5B58\u5728\u3002"));
+      err.code = "unavailable";
+      throw err;
+    }
+    const songs = list(al.song);
+    return {
+      album: toAlbum(al),
+      tracks: songs.sort((a, b) => (Number(a.discNumber) || 1) - (Number(b.discNumber) || 1) || (Number(a.track) || 0) - (Number(b.track) || 0)).map(toTrack)
+    };
+  });
 }
 async function artistTopTracks(artistId, artistName, limit = 30) {
   const name = artistName || await request("getArtist", { id: artistId }).then((r) => r.artist?.name).catch(() => "");
@@ -967,27 +918,27 @@ async function artistTopTracks(artistId, artistName, limit = 30) {
   }
   return out;
 }
-async function artist({ id }) {
-  const [d, info, starred] = await Promise.all([
-    request("getArtist", { id }),
-    optionalRequest("getArtistInfo2", { id }),
-    request("getStarred2").catch(() => null)
-  ]);
-  const ar = d.artist;
-  if (!ar) {
-    const err = new Error(t("Artist not found.", "\u827A\u4EBA\u4E0D\u5B58\u5728\u3002"));
-    err.code = "unavailable";
-    throw err;
-  }
-  const likedArtists = list(starred?.starred2?.artist).map((a) => String(a.id));
-  const artistObj = toArtist({ ...ar, starred: ar.starred || likedArtists.includes(String(id)) });
-  const infoData = info?.artistInfo2 || {};
-  if (!artistObj.imageUrl && list(ar.album)[0]?.coverArt) {
-    artistObj.imageUrl = coverUrl(list(ar.album)[0].coverArt);
-  }
-  const tracks = await artistTopTracks(id, ar.name, 30);
-  const albums = list(ar.album).map(toAlbum).sort((a, b) => String(b.released || "").localeCompare(String(a.released || ""))).slice(0, 60);
-  return { artist: artistObj, tracks, albums, ...infoData.biography ? {} : {} };
+function artist({ id }) {
+  return cached(`artist:${id}`, 120 * 1e3, async () => {
+    const [d, starred] = await Promise.all([
+      request("getArtist", { id }),
+      request("getStarred2").catch(() => null)
+    ]);
+    const ar = d.artist;
+    if (!ar) {
+      const err = new Error(t("Artist not found.", "\u827A\u4EBA\u4E0D\u5B58\u5728\u3002"));
+      err.code = "unavailable";
+      throw err;
+    }
+    const likedArtists = list(starred?.starred2?.artist).map((a) => String(a.id));
+    const artistObj = toArtist({ id: ar.id, name: ar.name, starred: ar.starred || likedArtists.includes(String(id)), imageAbsent: true });
+    if (list(ar.album)[0]?.coverArt) {
+      artistObj.imageUrl = coverUrl(list(ar.album)[0].coverArt);
+    }
+    const tracks = await artistTopTracks(id, ar.name, 30);
+    const albums = list(ar.album).map(toAlbum).sort((a, b) => String(b.released || "").localeCompare(String(a.released || ""))).slice(0, 60);
+    return { artist: artistObj, tracks, albums };
+  });
 }
 
 // src/search.js
@@ -1206,8 +1157,7 @@ function applySeparatorToLrc(lrc, separator) {
   return translations.length ? { lrc: body, translation: translations.join("\n") } : { lrc };
 }
 async function externalLyrics(song) {
-  const provider = setting("externalLyrics", "lrclib").toLowerCase();
-  if (provider === "off" || provider === "none") return null;
+  if (!externalLyricsEnabled()) return null;
   try {
     const u = new URL("https://lrclib.net/api/get");
     u.searchParams.set("track_name", song.title || "");
@@ -1223,7 +1173,7 @@ async function externalLyrics(song) {
       const data = await res.json();
       if (!data) return null;
       if (data.syncedLyrics) {
-        return mergeLrcAndTranslation(data.syncedLyrics, "", setting("lyricsSeparator"));
+        return mergeLrcAndTranslation(data.syncedLyrics, "", "");
       }
       if (data.plainLyrics) {
         return { lrc: data.plainLyrics };
@@ -1236,7 +1186,7 @@ async function externalLyrics(song) {
   return null;
 }
 async function lyrics({ id }) {
-  const sep = setting("lyricsSeparator");
+  const sep = "";
   try {
     const data = await optionalRequest("getLyricsBySongId", { id, enhanced: true });
     const structured = data?.lyricsList?.structuredLyrics;
@@ -1322,48 +1272,39 @@ async function stream({ id, quality = "high" }) {
   const q = normalizeQuality(quality);
   const info = streamTypeForSuffix(song.suffix);
   const rg = parseReplayGain(song);
-  const losslessFormat = setting("losslessFormat", "raw").toLowerCase();
-  const transcodeFormat = setting("transcodeFormat", "mp3").toLowerCase();
   if (q === "lossless") {
-    if (losslessFormat === "raw" || losslessFormat === "") {
-      if (info.supported) {
-        const direct = buildUrl("stream", { id, format: "raw" });
-        return {
-          url: direct,
-          type: info.type,
-          quality: info.nativeLossless ? "lossless" : "high",
-          bitRate: Number(song.bitRate) || void 0,
-          size: Number(song.size) || void 0,
-          gain: rg.gain || void 0,
-          peak: rg.peak || void 0
-        };
-      }
-      const flacUrl = buildUrl("stream", { id, format: "flac", maxBitRate: 0 });
-      return { url: flacUrl, type: "flac", quality: "lossless", bitRate: Number(song.bitRate) || void 0 };
+    if (info.nativeLossless || info.supported) {
+      return {
+        url: buildUrl("stream", { id, format: "raw" }),
+        type: info.type,
+        quality: info.nativeLossless ? "lossless" : "high",
+        bitRate: Number(song.bitRate) || void 0,
+        size: Number(song.size) || void 0,
+        gain: rg.gain || void 0,
+        peak: rg.peak || void 0
+      };
     }
-    if (losslessFormat === "flac") {
-      return { url: buildUrl("stream", { id, format: "flac", maxBitRate: 0 }), type: "flac", quality: "lossless" };
-    }
+    return {
+      url: buildUrl("stream", { id, format: "flac" }),
+      type: "flac",
+      quality: "lossless"
+    };
   }
-  let format = transcodeFormat;
-  if (!["mp3", "aac", "opus"].includes(format)) format = "mp3";
-  const maxBitRate = q === "standard" ? Number(setting("standardBitrate", "128")) || 128 : Number(setting("highBitrate", "320")) || 320;
-  if (song.suffix === "mp3" && format === "mp3" && song.bitRate && Number(song.bitRate) <= maxBitRate) {
+  const maxBitRate = q === "standard" ? 128 : 320;
+  if (song.suffix === "mp3" && song.bitRate && Number(song.bitRate) <= maxBitRate) {
     return {
       url: buildUrl("stream", { id, format: "raw" }),
       type: "mp3",
-      quality: "high",
+      quality: q === "standard" ? "standard" : "high",
       bitRate: Number(song.bitRate),
       size: Number(song.size) || void 0,
       gain: rg.gain || void 0,
       peak: rg.peak || void 0
     };
   }
-  const url = buildUrl("stream", { id, format, maxBitRate });
-  const outType = format === "opus" ? "ogg" : format === "aac" ? "aac" : format;
   return {
-    url,
-    type: outType,
+    url: buildUrl("stream", { id, format: "mp3", maxBitRate }),
+    type: "mp3",
     quality: q === "standard" ? "standard" : "high",
     bitRate: maxBitRate
   };
@@ -1423,7 +1364,7 @@ function signOut() {
   invalidate("");
 }
 function setSetting({ key } = {}) {
-  if (["server", "username", "password", "apiKey", "authMode"].includes(key)) {
+  if (["server", "username", "password"].includes(key)) {
     invalidate("");
     host.storage.remove("account");
     host.storage.remove("signedOut");
@@ -1454,7 +1395,6 @@ export {
   removeFromPlaylist,
   renamePlaylist,
   saveAlbum,
-  savePlaylist,
   savedAlbums,
   search,
   setSetting,

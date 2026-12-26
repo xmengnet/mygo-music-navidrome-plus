@@ -27,9 +27,11 @@ export function setting(key, fallback = "") {
   return String(raw);
 }
 
-export function boolSetting(key, fallback = false) {
-  const v = setting(key, fallback ? "true" : "false").toLowerCase();
-  return v === "true" || v === "1" || v === "yes" || v === "on";
+export function externalLyricsEnabled() {
+  // MyGo stores "true"/"false" for boolean settings and leaves unset until toggled.
+  const raw = (host.setting("externalLyrics") || "").toString().trim().toLowerCase();
+  if (raw === "") return true; // default on
+  return raw === "true" || raw === "1" || raw === "yes";
 }
 
 export function getConfig() {
@@ -47,24 +49,9 @@ export function getConfig() {
   const server = rawServer.replace(/\/+$/, "");
   const username = setting("username").trim();
   const password = host.setting("password") || "";
-  const apiKey = setting("apiKey").trim();
-  const authMode = setting("authMode", "auto");
-
-  if (authMode === "apiKey" && !apiKey) {
-    throw fail("setup", t("Enter an API key or switch sign-in method to password/token.", "请填写 API Key，或将认证方式改为令牌/密码。"));
-  }
-  if (!username && authMode !== "apiKey") {
-    throw fail("setup", t("Enter your username in plugin settings.", "请在插件设置中填写用户名。"));
-  }
-  if (authMode !== "apiKey" && !apiKey && !password) {
-    throw fail("setup", t("Enter your password or API key in plugin settings.", "请在插件设置中填写密码或 API Key。"));
-  }
-  if ((authMode === "auto" || authMode === "apiKey") && apiKey) {
-    // OpenSubsonic apiKey auth does not require u/s/t in the URL.
-    return { server, username, password, apiKey, mode: "apiKey" };
-  }
-  const mode = authMode === "password" ? "password" : "token";
-  return { server, username, password, apiKey, mode };
+  if (!username) throw fail("setup", t("Enter your username in plugin settings.", "请在插件设置中填写用户名。"));
+  if (!password) throw fail("setup", t("Enter your password in plugin settings.", "请在插件设置中填写密码。"));
+  return { server, username, password, mode: "token" };
 }
 
 // Simple in-memory TTL cache (lives inside the plugin VM; bounded size).

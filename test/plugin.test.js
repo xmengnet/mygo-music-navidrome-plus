@@ -64,7 +64,7 @@ function handleApi(method, q) {
   }
   if (method === "getAlbumList2") {
     const type = q.type || "newest";
-    const list = ["al1", "al2", "al3"].map((id, i) => ({ id, name: `专辑${i + 1}`, artist: "周杰伦", artistId: "ar1", coverArt: id, year: 2000 + i }));
+    const list = ["al1", "al2", "al3"].map((id, i) => ({ id, name: `专辑${i + 1}`, artist: "周杰伦", artistId: "ar1", coverArt: id, year: 2000 + i, releaseDate: {} }));
     return { albumList2: { album: type === "byGenre" ? list.slice(0, 1) : list } };
   }
   if (method === "getAlbum") return { album: { id: q.id || "al1", name: "我很忙", artist: "周杰伦", artistId: "ar1", coverArt: "al1", year: 2007, song: [songs.s2, { ...songs.s1, track: 2 }, songs.s1].map((s, i) => ({ ...s, id: ["s2", "s3", "s1"][i] })) } };
@@ -182,6 +182,7 @@ function setupSettings(extra = {}) {
   settingsStore.set("password", "secret");
   for (const [k, v] of Object.entries(extra)) settingsStore.set(k, String(v));
   storageStore.clear();
+  plugin.setSetting({ key: "server", value: baseUrl });
 }
 
 const plugin = await import("../index.js");
@@ -200,14 +201,19 @@ test("token auth signs requests with t and s, not plaintext password", async () 
   assert.ok(!req.rawQuery.includes("secret"));
 });
 
-test("apiKey auth sends apiKey param and no token hash", async () => {
-  setupSettings({ apiKey: "nd_api_key_123", authMode: "auto" });
-  const r = await plugin.search({ query: "青花瓷", kind: "tracks" });
-  assert.equal(r.tracks.length, 2);
-  const q = requests.at(-1).query;
-  assert.equal(q.apiKey, "nd_api_key_123");
-  assert.equal(q.t, undefined);
-  assert.equal(q.s, undefined);
+test("album mapping never produces [object Object] when releaseDate is an object", async () => {
+  setupSettings();
+  const homePage = await plugin.home();
+  const albumSection = homePage.sections.find((s) => s.albums && s.albums.length);
+  assert.ok(albumSection, "home should have album sections");
+  for (const al of albumSection.albums) {
+    if (al.released !== undefined) {
+      assert.match(al.released, /^\d{4}/, `bad released: ${al.released}`);
+    }
+    for (const ar of al.artists) {
+      assert.equal(typeof ar.name, "string");
+    }
+  }
 });
 
 test("search supports tracks, albums, artists, playlists and pagination", async () => {
@@ -307,7 +313,7 @@ test("browse pages return valid Browse shapes and home first section has tracks"
   const h = await plugin.home();
   assert.ok(h.sections[0].tracks.length > 0);
 
-  for (const p of ["albums", "albums:recent", "albums:alphabeticalByName:50", "artists", "genres", "decades", "playlists-page", "discover", "me", "liked-artists", "genre:" + encodeURIComponent("流行") + ":0", "decade:2010", "daily"]) {
+  for (const p of ["albums", "recent-albums", "newest-albums:50", "frequent-albums", "artists", "genres", "playlists-page", "discover", "me", "liked-artists", "genre:" + encodeURIComponent("流行") + ":0", "daily"]) {
     const b = await plugin.browse({ page: p });
     assert.ok(b.title !== undefined, `missing title for ${p}`);
     assert.ok(Array.isArray(b.sections), `missing sections for ${p}`);
@@ -335,6 +341,24 @@ test("stations and stationNext work for built-in radios and internet radio strea
   const stream = await plugin.stream({ id: netSt.id, quality: "high" });
   assert.equal(stream.url, "https://radio.example.com/stream.mp3");
   assert.equal(stream.type, "mp3");
+});
+
+test("browse caching avoids repeat network requests and invalidates on playlist writes", async () => {
+  setupSettings();
+  await plugin.browse({ page: "albums" });
+  const countAfterFirst = requests.filter((r) => r.method.includes("getAlbumList2")).length;
+  await plugin.browse({ page: "albums" });
+  const countAfterSecond = requests.filter((r) => r.method.includes("getAlbumList2")).length;
+  assert.equal(countAfterSecond, countAfterFirst, "second browse within TTL should hit memory cache");
+
+  const beforePlaylistReqs = requests.filter((r) => r.method.includes("getPlaylists")).length;
+  await plugin.playlists();
+  await plugin.playlists();
+  assert.equal(requests.filter((r) => r.method.includes("getPlaylists")).length - beforePlaylistReqs, 1, "playlists cached within TTL");
+
+  await plugin.createPlaylist({ name: "缓存失效测试" });
+  await plugin.playlists();
+  assert.ok(requests.filter((r) => r.method.includes("getPlaylists")).length - beforePlaylistReqs >= 2, "createPlaylist invalidates playlists cache");
 });
 
 test.after(() => {

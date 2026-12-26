@@ -1,45 +1,61 @@
 // Mappers from Subsonic objects to MyGo music model shapes.
+// Every text field is strictly coerced to a plain string (never "[object Object]").
 
-import { getConfig } from "./config.js";
 import { coverUrl, list } from "./subsonic.js";
 
-function configSafe() {
-  try { return getConfig(); } catch { return null; }
+function str(v) {
+  return v === undefined || v === null ? "" : String(v);
 }
 
-export function toArtist(a) {
-  if (!a) return { id: "", name: "" };
-  const coverId = a.coverArt || (a.id && !a.imageAbsent && a.imageUrl !== null ? `ar-${a.id}` : "");
+function toArtistStrict(a) {
+  if (typeof a === "string") return { id: "", name: a };
+  if (!a || typeof a !== "object") return { id: "", name: str(a) };
+  const id = str(a.id);
+  const coverId = a.coverArt || (id && !a.imageAbsent ? `ar-${id}` : "");
   const out = {
-    id: String(a.id || ""),
-    name: a.name || a.artist || "",
+    id,
+    name: str(a.name || a.artist),
   };
-  const img = a.imageUrl || (coverId ? coverUrl(coverId) : "");
+  const img = typeof a.imageUrl === "string" ? a.imageUrl : (coverId ? coverUrl(coverId) : "");
   if (img && !a.imageAbsent) out.imageUrl = img;
   if (a.starred || a.following) out.following = true;
   return out;
 }
 
+export function toArtist(a) {
+  return toArtistStrict(a);
+}
+
 function mapArtists(s) {
-  const multi = list(s.artists || s.albumArtists);
-  if (multi.length) return multi.map(toArtist);
-  if (s.artist) return [{ id: String(s.artistId || ""), name: s.artist }];
+  const multi = list(s.artists).map(toArtistStrict).filter((a) => a.name);
+  if (multi.length) return multi;
+  if (s.artist) return [{ id: str(s.artistId), name: str(s.artist) }];
   return [];
 }
 
+// Extract a plain "YYYY" or "YYYY-MM-DD" string from Navidrome's year / releaseDate fields.
+function releasedText(a) {
+  if (a.year !== undefined && a.year !== null && Number(a.year) > 0) return String(Math.trunc(Number(a.year)));
+  const rd = a.releaseDate;
+  if (typeof rd === "string" && /^\d{4}/.test(rd)) return rd.slice(0, 10);
+  if (rd && typeof rd === "object" && Number(rd.year) > 0) return String(Math.trunc(Number(rd.year)));
+  return "";
+}
+
 export function toAlbum(a) {
-  if (!a) return { id: "", name: "" };
-  const artists = list(a.artists).length
-    ? list(a.artists).map(toArtist)
-    : a.artist ? [{ id: String(a.artistId || ""), name: a.artist }] : [];
+  if (!a || typeof a !== "object") return { id: "", name: str(a) };
+  const artists = list(a.artists).map(toArtistStrict).filter((x) => x.name);
+  const finalArtists = artists.length
+    ? artists
+    : a.artist ? [{ id: str(a.artistId), name: str(a.artist) }] : [];
   const out = {
-    id: String(a.id || ""),
-    name: a.name || a.title || "",
-    artists,
+    id: str(a.id),
+    name: str(a.name || a.title),
+    artists: finalArtists,
   };
-  if (a.coverArt) out.imageUrl = coverUrl(a.coverArt);
-  if (a.year) out.released = a.releaseDate ? String(a.releaseDate).slice(0, 10) : String(a.year);
-  else if (a.releaseDate) out.released = String(a.releaseDate).slice(0, 10);
+  if (a.coverArt) out.imageUrl = coverUrl(str(a.coverArt));
+  const rel = releasedText(a);
+  if (rel) out.released = rel;
   if (a.starred) out.saved = true;
   return out;
 }
@@ -56,33 +72,31 @@ export function toTrack(s) {
     })
     : { id: "", name: "" };
   const out = {
-    id: String(s.id),
-    name: s.title || s.name || "",
+    id: str(s.id),
+    name: str(s.title || s.name),
     artists: mapArtists(s),
     album,
     duration: Math.round((Number(s.duration) || 0) * 1000),
   };
-  // Keep track URL pointing at the song's Subsonic share/page URL when available.
-  const cfg = configSafe();
-  if (cfg) out.url = `${cfg.server}/app/#/song/${encodeURIComponent(String(s.id))}/show`;
   if (s.missing || s.unavailable) out.unavailable = true;
   return out;
 }
 
 export function toPlaylist(p, currentUsername = "") {
-  const mine = Boolean(p.owner) && p.owner === currentUsername;
+  const owner = str(p.owner);
+  const mine = Boolean(owner) && owner === currentUsername;
   const out = {
-    id: String(p.id),
-    name: p.name || "",
-    owner: p.owner || currentUsername || "",
+    id: str(p.id),
+    name: str(p.name),
+    owner,
     trackCount: Number(p.songCount) || 0,
   };
-  if (p.coverArt) out.imageUrl = coverUrl(p.coverArt);
-  if (p.comment) out.description = p.comment;
+  if (p.coverArt) out.imageUrl = coverUrl(str(p.coverArt));
+  if (p.comment) out.description = str(p.comment);
   if (mine) {
     out.mine = true;
     out.saved = true;
-  } else if (p.owner) {
+  } else if (owner) {
     out.saved = true;
   }
   return out;

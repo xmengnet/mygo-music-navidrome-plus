@@ -18,7 +18,7 @@ export {
   addToPlaylist, removeFromPlaylist, movePlaylistTrack,
   liked, isLiked, like,
   saveAlbum, followArtist, savedAlbums,
-  recent, played, savePlaylist,
+  recent, played,
 } from "./playlists.js";
 
 export {
@@ -87,7 +87,7 @@ export function signOut() {
 }
 
 export function setSetting({ key } = {}) {
-  if (["server", "username", "password", "apiKey", "authMode"].includes(key)) {
+  if (["server", "username", "password"].includes(key)) {
     invalidate("");
     host.storage.remove("account");
     host.storage.remove("signedOut");
