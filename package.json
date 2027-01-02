@@ -1,6 +1,6 @@
 {
   "name": "mygo-music-navidrome-plus",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Feature-rich Navidrome / OpenSubsonic plugin for MyGo Music",
   "type": "module",
   "private": false,

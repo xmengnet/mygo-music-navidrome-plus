@@ -512,6 +512,41 @@ async function queryNativeSongs({ offset = 0, sort = "playCount", order = "DESC"
   const hasMore = res.total !== void 0 ? offset + PAGE_SIZE < res.total : tracks.length >= PAGE_SIZE;
   return { tracks, more: hasMore, total: res.total };
 }
+function mapNativeSongsDetailed(rawSongs) {
+  return list(rawSongs).filter((s) => !s.missing).map((s) => ({
+    track: toTrack({
+      id: s.id,
+      title: s.title,
+      artist: s.artist || s.albumArtist,
+      artistId: s.artistId || s.albumArtistId,
+      artists: Array.isArray(s.artists) ? s.artists.map((a) => typeof a === "string" ? { name: a } : a) : void 0,
+      album: s.album,
+      albumId: s.albumId,
+      coverArt: s.albumId || void 0,
+      duration: s.duration,
+      year: s.year || s.releaseYear,
+      suffix: s.suffix
+    }),
+    id: String(s.id),
+    artistId: String(s.artistId || s.albumArtistId || ""),
+    artistName: String(s.artist || s.albumArtist || ""),
+    albumId: String(s.albumId || ""),
+    genre: String(s.genre || ""),
+    year: Number(s.year || s.releaseYear) || 0,
+    playCount: Number(s.playCount) || 0,
+    playDate: String(s.playDate || ""),
+    starred: Boolean(s.starred)
+  }));
+}
+async function queryNativeDetailed({ offset = 0, size = 100, sort = "playCount", order = "DESC", filters = {} } = {}) {
+  const params = { _start: offset, _end: offset + size, _sort: sort, _order: order };
+  for (const [k, v] of Object.entries(filters)) {
+    if (v !== void 0 && v !== null && v !== "") params[k] = v;
+  }
+  const res = await nativeFetch("/api/song", params, { timeoutMs: 25e3 });
+  if (!res || !Array.isArray(res.data)) return null;
+  return { songs: mapNativeSongsDetailed(res.data), total: res.total };
+}
 function libraryOverview() {
   return cached("stats:overview", 10 * 60 * 1e3, async () => {
     const [songsRes, albumsRes, artistsRes] = await Promise.all([
@@ -538,7 +573,7 @@ function topSongsByPlays(offset = 0) {
 }
 function recentSongPlays(offset = 0) {
   return cached(`stats:recentSongs:${offset}`, 2 * 60 * 1e3, async () => {
-    const r = await queryNativeSongs({ offset, sort: "lastPlayed", order: "DESC" });
+    const r = await queryNativeSongs({ offset, sort: "playDate", order: "DESC" });
     return r;
   });
 }
@@ -590,6 +625,375 @@ function losslessFlacTracks(offset = 0) {
   });
 }
 
+// src/recommend.js
+var PROFILE_TTL = 30 * 60 * 1e3;
+var RESULT_TTL = 30 * 60 * 1e3;
+var RECENT_DAYS = 14;
+var FORGOTTEN_DAYS = 30;
+var MAX_PER_ARTIST = 3;
+var MAX_PER_ALBUM = 2;
+var FREQUENT_ALBUMS = 50;
+var ARTIST_FANOUT = 4;
+var ARTIST_POOL = 30;
+var GENRE_FANOUT = 1;
+var GENRE_POOL = 40;
+var FETCH_CONCURRENCY = 6;
+var GENRE_ALIASES = /* @__PURE__ */ new Map([
+  ["\u570B\u8A9E\u6D41\u884C\u6A02", "\u56FD\u8BED\u6D41\u884C\u4E50"],
+  ["\u56FD\u8BED\u6D41\u884C", "\u56FD\u8BED\u6D41\u884C\u4E50"],
+  ["\u534E\u8BED\u6D41\u884C", "\u56FD\u8BED\u6D41\u884C\u4E50"],
+  ["\u83EF\u8A9E\u6D41\u884C\u6A02", "\u56FD\u8BED\u6D41\u884C\u4E50"],
+  ["mandopop", "\u56FD\u8BED\u6D41\u884C\u4E50"],
+  ["\u30DE\u30F3\u30C9\u30DD\u30C3\u30D7", "\u56FD\u8BED\u6D41\u884C\u4E50"],
+  ["pop", "\u6D41\u884C"],
+  ["\u6D41\u884C\u4E50", "\u6D41\u884C"],
+  ["rock", "\u6447\u6EDA"],
+  ["\u6447\u6EDA\u4E50", "\u6447\u6EDA"],
+  ["jpop", "\u65E5\u672C\u6D41\u884C"],
+  ["anime", "\u52A8\u753B"],
+  ["soundtrack", "\u539F\u58F0"],
+  ["ost", "\u539F\u58F0"]
+]);
+var FILLER_PATTERN = /(伴奏|纯音乐|口白|instrumental|karaoke|off\s*vocal|interlude|^intro\b|^outro\b)/i;
+function normalizeGenre(raw) {
+  const key = String(raw || "").trim().toLowerCase().replace(/[\s\-_/]+/g, "");
+  if (!key) return "";
+  return GENRE_ALIASES.get(key) || key;
+}
+function decadeOf(year) {
+  const y = Number(year) || 0;
+  if (y < 1950) return 0;
+  return Math.floor(y / 10) * 10;
+}
+function mostCommonRaw(counts) {
+  let best = "";
+  let bestCount = -1;
+  for (const [raw, n] of counts) {
+    if (n > bestCount) {
+      best = raw;
+      bestCount = n;
+    }
+  }
+  return best;
+}
+function jitter(id, seed) {
+  let h = seed >>> 0 || 1;
+  for (let i = 0; i < id.length; i++) h = h * 31 + id.charCodeAt(i) >>> 0;
+  return (h % 1e3 / 1e3 - 0.5) * 0.08;
+}
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    for (; ; ) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+function mapSubsonicSong(s) {
+  return {
+    track: toTrack(s),
+    id: String(s.id),
+    artistId: String(s.artistId || ""),
+    artistName: String(s.artist || ""),
+    albumId: String(s.albumId || ""),
+    genre: String(s.genre || ""),
+    year: Number(s.year) || 0,
+    playCount: Number(s.playCount) || 0,
+    playDate: String(s.played || "")
+  };
+}
+function isRecent(song, cutoff) {
+  const ts = Date.parse(song.playDate || "");
+  return Number.isFinite(ts) && ts >= cutoff;
+}
+async function buildProfile() {
+  return cached("rec:profile", PROFILE_TTL, async () => {
+    const [frequent, starred] = await Promise.all([
+      optionalRequest("getAlbumList2", { type: "frequent", size: FREQUENT_ALBUMS }),
+      optionalRequest("getStarred2")
+    ]);
+    const albums = list(frequent?.albumList2?.album);
+    const starredSongs = list(starred?.starred2?.song).map(mapSubsonicSong);
+    const artistPlays = /* @__PURE__ */ new Map();
+    const genrePlays = /* @__PURE__ */ new Map();
+    const decadePlays = /* @__PURE__ */ new Map();
+    for (const a of albums) {
+      const weight = Number(a.playCount) || 0;
+      if (!weight) continue;
+      const artistId = String(a.artistId || "");
+      if (artistId) {
+        const cur = artistPlays.get(artistId) || { id: artistId, name: String(a.artist || ""), plays: 0 };
+        cur.plays += weight;
+        if (!cur.name && a.artist) cur.name = String(a.artist);
+        artistPlays.set(artistId, cur);
+      }
+      const genre = normalizeGenre(a.genre);
+      if (genre) {
+        const cur = genrePlays.get(genre) || { plays: 0, rawCounts: /* @__PURE__ */ new Map() };
+        cur.plays += weight;
+        cur.rawCounts.set(a.genre, (cur.rawCounts.get(a.genre) || 0) + 1);
+        genrePlays.set(genre, cur);
+      }
+      const decade = decadeOf(a.year);
+      if (decade) decadePlays.set(decade, (decadePlays.get(decade) || 0) + weight);
+    }
+    const maxArtist = Math.max(1, ...[...artistPlays.values()].map((a) => a.plays));
+    const artistWeights = /* @__PURE__ */ new Map();
+    for (const [id, a] of artistPlays) artistWeights.set(id, a.plays / maxArtist);
+    const maxGenre = Math.max(1, ...[...genrePlays.values()].map((g) => g.plays));
+    const genreWeights = /* @__PURE__ */ new Map();
+    for (const [name, g] of genrePlays) genreWeights.set(name, g.plays / maxGenre);
+    const maxDecade = Math.max(1, ...[...decadePlays.values()]);
+    const decadeWeights = /* @__PURE__ */ new Map();
+    for (const [decade, plays] of decadePlays) decadeWeights.set(decade, plays / maxDecade);
+    return {
+      hasHistory: artistPlays.size > 0,
+      albumCount: albums.length,
+      artistWeights,
+      genreWeights,
+      decadeWeights,
+      topArtists: [...artistPlays.values()].sort((a, b) => b.plays - a.plays).slice(0, ARTIST_FANOUT),
+      topGenres: [...genrePlays.entries()].sort((a, b) => b[1].plays - a[1].plays).slice(0, GENRE_FANOUT).map(([name, g]) => ({ name, raw: mostCommonRaw(g.rawCounts), plays: g.plays })),
+      starredSongs,
+      starredArtistIds: new Set(starredSongs.map((s) => s.artistId).filter(Boolean))
+    };
+  });
+}
+async function gatherCandidates(profile, batch) {
+  const jobs = [];
+  for (const artist2 of profile.topArtists) {
+    jobs.push(() => queryNativeDetailed({
+      offset: batch * ARTIST_POOL,
+      size: ARTIST_POOL,
+      sort: "playCount",
+      order: "ASC",
+      filters: { artist_id: artist2.id }
+    }).then((r) => r?.songs || []));
+  }
+  for (const genre of profile.topGenres) {
+    if (!genre.raw) continue;
+    jobs.push(() => optionalRequest("getSongsByGenre", {
+      genre: genre.raw,
+      count: GENRE_POOL,
+      offset: batch * GENRE_POOL
+    }).then((r) => list(r?.songsByGenre?.song).map(mapSubsonicSong)));
+  }
+  const pages = await mapLimit(jobs, FETCH_CONCURRENCY, (job) => job().catch(() => []));
+  const byId = /* @__PURE__ */ new Map();
+  for (const page of pages) {
+    for (const song of page) {
+      if (!song.id) continue;
+      if (!byId.has(song.id)) byId.set(song.id, song);
+    }
+  }
+  return [...byId.values()];
+}
+var SONIC_TTL = 60 * 60 * 1e3;
+function sonicNeighbours(profile) {
+  const seed = profile.starredSongs[0]?.id;
+  if (!seed) return Promise.resolve(/* @__PURE__ */ new Set());
+  return cached(`rec:sonic:${seed}`, SONIC_TTL, async () => {
+    const ext = await optionalRequest("getOpenSubsonicExtensions", {}, { timeoutMs: 5e3 });
+    const names = list(ext?.openSubsonicExtensions).map((e) => String(e?.name || ""));
+    if (!names.includes("sonicSimilarity")) return /* @__PURE__ */ new Set();
+    const res = await optionalRequest("getSimilarSongs2", { id: seed, count: 40 }, { timeoutMs: 8e3 });
+    return new Set(list(res?.similarSongs2?.song).map((s) => String(s.id)));
+  });
+}
+function scoreCandidate(song, profile, seed, sonicIds, recentCutoff) {
+  let score = 0;
+  if (sonicIds && sonicIds.has(song.id)) score += 0.25;
+  score += 0.55 * (profile.artistWeights.get(song.artistId) || 0);
+  score += 0.2 * (profile.genreWeights.get(normalizeGenre(song.genre)) || 0);
+  score += 0.1 * (profile.decadeWeights.get(decadeOf(song.year)) || 0);
+  if (profile.starredArtistIds.has(song.artistId)) score += 0.1;
+  if (song.playCount === 0) score += 0.08;
+  else score -= 0.25 * Math.min(1, song.playCount / 5);
+  if (isRecent(song, recentCutoff)) score -= 1;
+  if (FILLER_PATTERN.test(song.track.name)) score -= 0.3;
+  if (song.track.duration > 0 && song.track.duration < 6e4) score -= 0.2;
+  score += jitter(song.id, seed);
+  return score;
+}
+function selectTop(candidates, profile, { limit, seed, sonicIds = null, onlyArtists = null, excludeArtists = null, excludeIds = null }) {
+  const recentCutoff = Date.now() - RECENT_DAYS * 864e5;
+  const scored = [];
+  for (const song of candidates) {
+    if (isRecent(song, recentCutoff)) continue;
+    if (excludeIds && excludeIds.has(song.id)) continue;
+    if (onlyArtists && !onlyArtists.has(song.artistId)) continue;
+    if (excludeArtists && excludeArtists.has(song.artistId)) continue;
+    scored.push({ song, score: scoreCandidate(song, profile, seed, sonicIds, recentCutoff) });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const out = [];
+  const perArtist = /* @__PURE__ */ new Map();
+  const perAlbum = /* @__PURE__ */ new Map();
+  for (const { song } of scored) {
+    if (out.length >= limit) break;
+    const artistCount = perArtist.get(song.artistId) || 0;
+    if (artistCount >= MAX_PER_ARTIST) continue;
+    const albumCount = perAlbum.get(song.albumId) || 0;
+    if (albumCount >= MAX_PER_ALBUM) continue;
+    perArtist.set(song.artistId, artistCount + 1);
+    perAlbum.set(song.albumId, albumCount + 1);
+    out.push(song);
+  }
+  return out;
+}
+function mergeBalanced(top, other, limit) {
+  const out = [];
+  let ti = 0;
+  let oi = 0;
+  while (out.length < limit && (ti < top.length || oi < other.length)) {
+    for (let k = 0; k < 2 && ti < top.length && out.length < limit; k++) out.push(top[ti++]);
+    if (oi < other.length && out.length < limit) out.push(other[oi++]);
+  }
+  return out;
+}
+function forgottenFavourites(profile, limit) {
+  const cutoff = Date.now() - FORGOTTEN_DAYS * 864e5;
+  return profile.starredSongs.filter((s) => {
+    const ts = Date.parse(s.playDate || "");
+    return !Number.isFinite(ts) || ts < cutoff;
+  }).slice(0, limit);
+}
+function recommend({ batch = 0 } = {}) {
+  const daySeed = Math.floor(Date.now() / 864e5);
+  return cached(`rec:result:${daySeed}:${batch}`, RESULT_TTL, () => buildRecommendation(daySeed, batch));
+}
+async function buildRecommendation(daySeed, batch) {
+  const profile = await buildProfile();
+  if (!profile.hasHistory) {
+    return { profile, main: [], artistDeep: [], explore: [], forgotten: [], fallback: true };
+  }
+  const [candidates, sonicIds] = await Promise.all([
+    gatherCandidates(profile, batch),
+    sonicNeighbours(profile).catch(() => /* @__PURE__ */ new Set())
+  ]);
+  const seed = daySeed + batch * 7919;
+  const topArtistIds = new Set(profile.topArtists.map((a) => a.id));
+  const mainTop = selectTop(candidates, profile, { limit: 12, seed, sonicIds, onlyArtists: topArtistIds });
+  const mainOther = selectTop(candidates, profile, { limit: 8, seed: seed + 3, sonicIds, excludeArtists: topArtistIds });
+  const main = mergeBalanced(mainTop, mainOther, 20);
+  const used = new Set(main.map((s) => s.id));
+  const artistDeep = selectTop(candidates, profile, { limit: 15, seed: seed + 1, sonicIds, onlyArtists: topArtistIds, excludeIds: used });
+  for (const s of artistDeep) used.add(s.id);
+  const explore = selectTop(candidates, profile, { limit: 15, seed: seed + 2, sonicIds, excludeArtists: topArtistIds, excludeIds: used });
+  return {
+    profile,
+    main,
+    full: selectTop(candidates, profile, { limit: 60, seed, sonicIds }),
+    artistDeep,
+    explore,
+    forgotten: forgottenFavourites(profile, 15),
+    fallback: false
+  };
+}
+async function fallbackTracks(limit) {
+  const starred = await optionalRequest("getStarred2");
+  const liked2 = list(starred?.starred2?.song);
+  let similars = [];
+  if (liked2.length) {
+    const seed = liked2[Math.floor(Date.now() / 864e5) % liked2.length];
+    const sim = await optionalRequest("getSimilarSongs2", { id: seed.id, count: limit + 20 });
+    similars = list(sim?.similarSongs2?.song);
+  }
+  const rand = await optionalRequest("getRandomSongs", { size: 80 });
+  const pool = [...similars, ...liked2, ...list(rand?.randomSongs?.song)];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const s of pool) {
+    if (!s || !s.id || seen.has(String(s.id))) continue;
+    seen.add(String(s.id));
+    out.push(toTrack(s));
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+async function dailyPicks(limit = 20) {
+  const result = await recommend({ batch: 0 });
+  if (result.main.length) return result.main.slice(0, limit).map((s) => s.track);
+  return fallbackTracks(limit);
+}
+function profileSubtitle(profile) {
+  if (!profile.hasHistory) return "";
+  const parts = [];
+  if (profile.albumCount) parts.push(`${t("Based on", "\u57FA\u4E8E")} ${profile.albumCount} ${t("frequently played albums", "\u5F20\u5E38\u542C\u4E13\u8F91")}`);
+  const names = profile.topArtists.slice(0, 3).map((a) => a.name).filter(Boolean);
+  if (names.length) parts.push(names.join(" \xB7 "));
+  return parts.join(" \xB7 ");
+}
+async function recommendPage({ batch = 0 } = {}) {
+  const result = await recommend({ batch });
+  const { profile } = result;
+  if (result.fallback) {
+    const tracks = await fallbackTracks(20);
+    return {
+      title: t("Recommendations", "\u63A8\u8350"),
+      subtitle: t("Native Navidrome stats unavailable for this sign-in mode.", "\u5F53\u524D\u767B\u5F55\u65B9\u5F0F\u65E0\u6CD5\u8BFB\u53D6\u64AD\u653E\u7EDF\u8BA1\uFF08\u9700\u8D26\u53F7\u5BC6\u7801\u767B\u5F55\uFF09\u3002"),
+      sections: [{ tracks, empty: t("Nothing to recommend yet.", "\u6682\u65F6\u6CA1\u6709\u53EF\u63A8\u8350\u7684\u5185\u5BB9\u3002") }]
+    };
+  }
+  const sections = [];
+  if (result.main.length) {
+    sections.push({
+      title: t("Made for You", "\u4E3A\u4F60\u63A8\u8350"),
+      subtitle: profileSubtitle(profile),
+      tracks: result.main.map((s) => s.track),
+      morePage: "recommend-more"
+    });
+  }
+  if (result.artistDeep.length) {
+    sections.push({
+      title: t("More from Artists You Play", "\u540C\u827A\u4EBA\u6DF1\u6316"),
+      subtitle: t("Unplayed tracks from the artists you listen to most", "\u4F60\u6700\u5E38\u542C\u7684\u827A\u4EBA\u91CC\uFF0C\u4F60\u8FD8\u6CA1\u542C\u8FC7\u7684\u6B4C"),
+      tracks: result.artistDeep.map((s) => s.track)
+    });
+  }
+  if (result.explore.length) {
+    sections.push({
+      title: t("Same Vibe, New Names", "\u6362\u4E2A\u53E3\u5473"),
+      subtitle: t("Matches your genres and eras, but different artists", "\u540C\u6D41\u6D3E\u3001\u540C\u5E74\u4EE3\uFF0C\u4F46\u6362\u4E00\u6279\u827A\u4EBA"),
+      tracks: result.explore.map((s) => s.track)
+    });
+  }
+  if (result.forgotten.length) {
+    sections.push({
+      title: t("Forgotten Favourites", "\u9057\u5FD8\u7684\u6536\u85CF"),
+      subtitle: t("Saved but not played in a while", "\u6536\u85CF\u8FC7\uFF0C\u4F46\u5F88\u4E45\u6CA1\u542C\u4E86"),
+      tracks: result.forgotten.map((s) => s.track)
+    });
+  }
+  if (!sections.length) {
+    sections.push({ tracks: [], empty: t("Nothing to recommend yet. Play a few songs first.", "\u6682\u65F6\u6CA1\u6709\u53EF\u63A8\u8350\u7684\u5185\u5BB9\uFF0C\u5148\u542C\u51E0\u9996\u6B4C\u5427\u3002") });
+  }
+  sections.push({
+    links: [
+      { title: t("Shuffle a new batch", "\u6362\u4E00\u6279"), page: `recommend:${batch + 1}` },
+      { title: t("Full recommendation list", "\u5B8C\u6574\u63A8\u8350\u5217\u8868"), page: "recommend-more" }
+    ]
+  });
+  return { title: t("Recommendations", "\u63A8\u8350"), subtitle: profileSubtitle(profile), sections };
+}
+async function recommendMorePage({ batch = 0 } = {}) {
+  const result = await recommend({ batch });
+  const tracks = (result.full || result.main || []).map((s) => s.track);
+  return {
+    title: t("Full recommendation list", "\u5B8C\u6574\u63A8\u8350\u5217\u8868"),
+    subtitle: profileSubtitle(result.profile),
+    sections: [
+      { tracks, empty: t("Nothing to recommend yet.", "\u6682\u65F6\u6CA1\u6709\u53EF\u63A8\u8350\u7684\u5185\u5BB9\u3002") },
+      { links: [{ title: t("Shuffle a new batch", "\u6362\u4E00\u6279"), page: `recommend-more:${batch + 1}` }] }
+    ]
+  };
+}
+
 // src/browse.js
 function pageLinks(offset, hasMore, prefix) {
   const links = [];
@@ -610,16 +1014,16 @@ function home() {
       request("getAlbumList2", { type: "frequent", size: 18 }),
       request("getAlbumList2", { type: "starred", size: 12 }),
       fetchPlaylists(),
-      dailyPicksTracks(20)
+      dailyPicks(20)
     ]);
     const sections = [];
     if (dailyTracks.length) {
       sections.push({
         title: t("Daily Picks", "\u6BCF\u65E5\u63A8\u8350"),
         pageTitle: t("Daily Picks", "\u6BCF\u65E5\u63A8\u8350"),
-        subtitle: t("Picked from your favourites and library", "\u4ECE\u4F60\u7684\u559C\u597D\u4E0E\u66F2\u5E93\u4E2D\u7CBE\u9009"),
+        subtitle: t("Ranked by the artists, genres and eras you actually play", "\u6309\u4F60\u771F\u6B63\u5728\u542C\u7684\u827A\u4EBA\u3001\u6D41\u6D3E\u4E0E\u5E74\u4EE3\u6392\u5E8F"),
         tracks: dailyTracks,
-        morePage: "daily"
+        morePage: "recommend"
       });
     }
     sections.push(
@@ -630,52 +1034,6 @@ function home() {
       { title: t("My Playlists", "\u6211\u7684\u6B4C\u5355"), playlists: allPlaylists.filter((p) => p.mine).slice(0, 12) }
     );
     return { title: t("Discover", "\u53D1\u73B0\u97F3\u4E50"), sections };
-  });
-}
-function seededRandom(seed) {
-  let s = seed % 2147483647;
-  if (s <= 0) s += 2147483646;
-  return () => {
-    s = s * 16807 % 2147483647;
-    return (s - 1) / 2147483646;
-  };
-}
-function pickBySeed(arr, seed, count) {
-  const rand = seededRandom(seed);
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy.slice(0, count);
-}
-function dailyPicksTracks(limit = 30) {
-  const daySeed = Math.floor(Date.now() / 864e5);
-  return cached(`daily:${daySeed}:${limit}`, 30 * 60 * 1e3, async () => {
-    try {
-      const starred = (await request("getStarred2")).starred2 || {};
-      const likedSongs = list(starred.song);
-      let similars = [];
-      if (likedSongs.length) {
-        const seedTrack = likedSongs[daySeed % likedSongs.length];
-        const sim = await optionalRequest("getSimilarSongs2", { id: seedTrack.id, count: limit + 20 });
-        similars = list(sim?.similarSongs2?.song);
-      }
-      const rand = await request("getRandomSongs", { size: 80 });
-      const pool = [...similars, ...likedSongs, ...list(rand.randomSongs?.song)];
-      const picked = pickBySeed(pool, daySeed, limit * 2);
-      const seen = /* @__PURE__ */ new Set();
-      const out = [];
-      for (const s of picked) {
-        if (!s || !s.id || seen.has(String(s.id))) continue;
-        seen.add(String(s.id));
-        out.push(toTrack(s));
-        if (out.length >= limit) break;
-      }
-      return out;
-    } catch {
-      return [];
-    }
   });
 }
 async function loadArtistsPage(offset) {
@@ -733,8 +1091,16 @@ async function buildBrowse(page) {
     const offset = page === "frequent-albums" ? 0 : Number(page.split(":")[1]) || 0;
     return albumListPage("frequent-albums", "frequent", t("Most Played", "\u6700\u591A\u64AD\u653E"), offset);
   }
+  if (page === "recommend" || /^recommend:\d+$/.test(page)) {
+    const batch = page === "recommend" ? 0 : Number(page.split(":")[1]) || 0;
+    return recommendPage({ batch });
+  }
+  if (page === "recommend-more" || /^recommend-more:\d+$/.test(page)) {
+    const batch = page === "recommend-more" ? 0 : Number(page.split(":")[1]) || 0;
+    return recommendMorePage({ batch });
+  }
   if (page === "daily") {
-    return { title: t("Daily Picks", "\u6BCF\u65E5\u63A8\u8350"), sections: [{ tracks: await dailyPicksTracks(20) }] };
+    return recommendPage({ batch: 0 });
   }
   if (page === "artists" || /^artists:\d+$/.test(page)) {
     const offset = page === "artists" ? 0 : Number(page.split(":")[1]) || 0;

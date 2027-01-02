@@ -34,6 +34,48 @@ export async function queryNativeSongs({ offset = 0, sort = "playCount", order =
   return { tracks, more: hasMore, total: res.total };
 }
 
+// 推荐引擎需要播放次数、最近播放时间、流派、年代等字段，toTrack 会把它们丢掉，因此单独映射一份。
+// 注意：原生 /api/song 不支持字段裁剪，响应里带 lyrics，单首约 4-6KB，调用方需控制单次条数。
+export function mapNativeSongsDetailed(rawSongs) {
+  return list(rawSongs).filter((s) => !s.missing).map((s) => ({
+    track: toTrack({
+      id: s.id,
+      title: s.title,
+      artist: s.artist || s.albumArtist,
+      artistId: s.artistId || s.albumArtistId,
+      artists: Array.isArray(s.artists) ? s.artists.map((a) => (typeof a === "string" ? { name: a } : a)) : undefined,
+      album: s.album,
+      albumId: s.albumId,
+      coverArt: s.albumId || undefined,
+      duration: s.duration,
+      year: s.year || s.releaseYear,
+      suffix: s.suffix,
+    }),
+    id: String(s.id),
+    artistId: String(s.artistId || s.albumArtistId || ""),
+    artistName: String(s.artist || s.albumArtist || ""),
+    albumId: String(s.albumId || ""),
+    genre: String(s.genre || ""),
+    year: Number(s.year || s.releaseYear) || 0,
+    playCount: Number(s.playCount) || 0,
+    playDate: String(s.playDate || ""),
+    starred: Boolean(s.starred),
+  }));
+}
+
+// 与 queryNativeSongs 的区别：可自定义单页条数，并返回带播放统计的完整字段。
+// _sort 的合法值实测为 playCount / playDate / starred / rating / createdAt / random；
+// 注意 lastPlayed 不是合法字段（会被忽略并返回未播放曲目），最近播放必须用 playDate。
+export async function queryNativeDetailed({ offset = 0, size = 100, sort = "playCount", order = "DESC", filters = {} } = {}) {
+  const params = { _start: offset, _end: offset + size, _sort: sort, _order: order };
+  for (const [k, v] of Object.entries(filters)) {
+    if (v !== undefined && v !== null && v !== "") params[k] = v;
+  }
+  const res = await nativeFetch("/api/song", params, { timeoutMs: 25000 });
+  if (!res || !Array.isArray(res.data)) return null;
+  return { songs: mapNativeSongsDetailed(res.data), total: res.total };
+}
+
 // --- Library composition & listening stats ---
 
 export function libraryOverview() {
@@ -65,7 +107,8 @@ export function topSongsByPlays(offset = 0) {
 
 export function recentSongPlays(offset = 0) {
   return cached(`stats:recentSongs:${offset}`, 2 * 60 * 1000, async () => {
-    const r = await queryNativeSongs({ offset, sort: "lastPlayed", order: "DESC" });
+    // 最近播放必须按 playDate 排序：lastPlayed 不是合法字段，会被忽略并返回未播放曲目。
+    const r = await queryNativeSongs({ offset, sort: "playDate", order: "DESC" });
     return r;
   });
 }

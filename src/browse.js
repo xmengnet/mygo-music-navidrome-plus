@@ -5,6 +5,7 @@ import { PAGE_SIZE, cached, list, t } from "./config.js";
 import { toAlbum, toArtist, toTrack } from "./mappers.js";
 import { fetchPlaylists, getLikedArtistIds } from "./playlists.js";
 import { hiresTracks, losslessFlacTracks, libraryOverview, recentSongPlays, topArtistsBySize, topSongsByPlays, unplayedGems } from "./navidrome.js";
+import { dailyPicks, recommendMorePage, recommendPage } from "./recommend.js";
 import { avatarUrl, coverUrl, optionalRequest, request } from "./subsonic.js";
 
 function pageLinks(offset, hasMore, prefix) {
@@ -27,16 +28,16 @@ export function home() {
       request("getAlbumList2", { type: "frequent", size: 18 }),
       request("getAlbumList2", { type: "starred", size: 12 }),
       fetchPlaylists(),
-      dailyPicksTracks(20),
+      dailyPicks(20),
     ]);
     const sections = [];
     if (dailyTracks.length) {
       sections.push({
         title: t("Daily Picks", "每日推荐"),
         pageTitle: t("Daily Picks", "每日推荐"),
-        subtitle: t("Picked from your favourites and library", "从你的喜好与曲库中精选"),
+        subtitle: t("Ranked by the artists, genres and eras you actually play", "按你真正在听的艺人、流派与年代排序"),
         tracks: dailyTracks,
-        morePage: "daily",
+        morePage: "recommend",
       });
     }
     sections.push(
@@ -47,56 +48,6 @@ export function home() {
       { title: t("My Playlists", "我的歌单"), playlists: allPlaylists.filter((p) => p.mine).slice(0, 12) },
     );
     return { title: t("Discover", "发现音乐"), sections };
-  });
-}
-
-// Deterministic per-day seed so Daily Picks doesn't change on every visit or page switch.
-function seededRandom(seed) {
-  let s = seed % 2147483647;
-  if (s <= 0) s += 2147483646;
-  return () => {
-    s = (s * 16807) % 2147483647;
-    return (s - 1) / 2147483646;
-  };
-}
-
-function pickBySeed(arr, seed, count) {
-  const rand = seededRandom(seed);
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy.slice(0, count);
-}
-
-function dailyPicksTracks(limit = 30) {
-  const daySeed = Math.floor(Date.now() / 86400000);
-  return cached(`daily:${daySeed}:${limit}`, 30 * 60 * 1000, async () => {
-    try {
-      const starred = (await request("getStarred2")).starred2 || {};
-      const likedSongs = list(starred.song);
-      let similars = [];
-      if (likedSongs.length) {
-        const seedTrack = likedSongs[daySeed % likedSongs.length];
-        const sim = await optionalRequest("getSimilarSongs2", { id: seedTrack.id, count: limit + 20 });
-        similars = list(sim?.similarSongs2?.song);
-      }
-      const rand = await request("getRandomSongs", { size: 80 });
-      const pool = [...similars, ...likedSongs, ...list(rand.randomSongs?.song)];
-      const picked = pickBySeed(pool, daySeed, limit * 2);
-      const seen = new Set();
-      const out = [];
-      for (const s of picked) {
-        if (!s || !s.id || seen.has(String(s.id))) continue;
-        seen.add(String(s.id));
-        out.push(toTrack(s));
-        if (out.length >= limit) break;
-      }
-      return out;
-    } catch {
-      return [];
-    }
   });
 }
 
@@ -161,8 +112,19 @@ async function buildBrowse(page) {
     return albumListPage("frequent-albums", "frequent", t("Most Played", "最多播放"), offset);
   }
 
+  if (page === "recommend" || /^recommend:\d+$/.test(page)) {
+    const batch = page === "recommend" ? 0 : Number(page.split(":")[1]) || 0;
+    return recommendPage({ batch });
+  }
+
+  if (page === "recommend-more" || /^recommend-more:\d+$/.test(page)) {
+    const batch = page === "recommend-more" ? 0 : Number(page.split(":")[1]) || 0;
+    return recommendMorePage({ batch });
+  }
+
+  // 兼容旧链接：早期首页卡片指向 daily 页，统一重定向到新的推荐页。
   if (page === "daily") {
-    return { title: t("Daily Picks", "每日推荐"), sections: [{ tracks: await dailyPicksTracks(20) }] };
+    return recommendPage({ batch: 0 });
   }
 
   if (page === "artists" || /^artists:\d+$/.test(page)) {

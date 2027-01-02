@@ -51,6 +51,66 @@ const songs = {
   s4: { id: "s4", title: "富士山下", artist: "陈奕迅", artistId: "ar3", album: "What's Going On...?", albumId: "al4", coverArt: "al4", duration: 258, suffix: "ape", bitRate: 900, size: 20000000 },
 };
 
+// 原生 /api/song 的假数据：带播放统计，供推荐引擎与统计页使用。
+// 播放时间用相对当前时刻的偏移，避免测试随真实日期漂移。
+const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString();
+const nativeSongs = [
+  { id: "s1", title: "青花瓷", artist: "周杰伦", artistId: "ar1", album: "我很忙", albumId: "al1", duration: 239, bitDepth: 24, sampleRate: 96000, year: 2007, genre: "国语流行乐", playCount: 12, playDate: daysAgo(60) },
+  { id: "s2", title: "晴天", artist: "周杰伦", artistId: "ar1", album: "叶惠美", albumId: "al2", duration: 269, bitDepth: 16, sampleRate: 44100, year: 2003, genre: "国语流行乐", playCount: 5, playDate: daysAgo(2) },
+  { id: "s3", title: "成都", artist: "赵雷", artistId: "ar2", album: "成都", albumId: "al3", duration: 328, bitDepth: 16, sampleRate: 44100, year: 2016, genre: "民谣", playCount: 0 },
+  { id: "s4", title: "富士山下", artist: "陈奕迅", artistId: "ar3", album: "What's Going On...?", albumId: "al4", duration: 258, bitDepth: 16, sampleRate: 44100, year: 2006, genre: "粤语流行", playCount: 0 },
+];
+
+// 推荐引擎测试数据：常听艺人（ar1 周杰伦 / ar4 林俊杰）与其他艺人（ar3 陈奕迅 / ar5 王菲）
+// 各补 8 首同流派曲目，保证「为你推荐」「同艺人深挖」「换个口味」三个区块都有足够候选。
+function makeSong(id, artist, artistId, i) {
+  return {
+    id, title: `${artist}曲${i}`, artist, artistId,
+    album: `${artist}专辑${i}`, albumId: `al-${id}`,
+    duration: 240, bitDepth: 16, sampleRate: 44100,
+    year: 2000 + i, genre: "国语流行乐", playCount: 0,
+  };
+}
+for (let i = 0; i < 8; i++) {
+  nativeSongs.push(makeSong(`j${i}`, "周杰伦", "ar1", i));
+  nativeSongs.push(makeSong(`l${i}`, "林俊杰", "ar4", i));
+  nativeSongs.push(makeSong(`e${i}`, "陈奕迅", "ar3", i));
+  nativeSongs.push(makeSong(`w${i}`, "王菲", "ar5", i));
+}
+
+// 复刻 Navidrome 原生 /api/song 的筛选、排序与分页语义（含 playCount 升序把未播放排最前）。
+function nativeSongList(q) {
+  let rows = nativeSongs.slice();
+  if (q.artist_id) rows = rows.filter((s) => s.artistId === q.artist_id);
+  if (q.album_id) rows = rows.filter((s) => s.albumId === q.album_id);
+  if (q.genre) rows = rows.filter((s) => s.genre === q.genre);
+  if (q.year) rows = rows.filter((s) => String(s.year) === String(q.year));
+  if (q.bit_depth) rows = rows.filter((s) => String(s.bitDepth) === String(q.bit_depth));
+  if (q.suffix) rows = rows.filter((s) => s.suffix === q.suffix);
+  if (q.starred === "true") rows = rows.filter((s) => stars.song.includes(s.id));
+  const sort = q._sort || "";
+  const dir = String(q._order || "ASC").toUpperCase() === "DESC" ? -1 : 1;
+  const key = (s) => {
+    if (sort === "playCount") return s.playCount || 0;
+    if (sort === "playDate") return s.playDate ? Date.parse(s.playDate) : 0;
+    if (sort === "starred") return stars.song.includes(s.id) ? 1 : 0;
+    if (sort === "sample_rate") return s.sampleRate || 0;
+    return 0;
+  };
+  if (sort && sort !== "random") rows.sort((a, b) => (key(a) - key(b)) * dir);
+  return rows;
+}
+
+// 把原生假数据转成 Subsonic Child 形状（推荐引擎会从 Subsonic 侧读取播放统计）。
+function toSubsonicSong(n) {
+  return {
+    id: n.id, title: n.title, artist: n.artist, artistId: n.artistId,
+    album: n.album, albumId: n.albumId, coverArt: n.albumId,
+    duration: n.duration, year: n.year, genre: n.genre,
+    playCount: n.playCount, played: n.playDate,
+  };
+}
+
 function handleApi(method, q) {
   if (method === "ping") return {};
   if (method === "getUser") return { user: { username: q.u || "liyp", email: "test@example.com", scrobbleEnabled: true } };
@@ -66,6 +126,15 @@ function handleApi(method, q) {
   if (method === "getAlbumList2") {
     const type = q.type || "newest";
     const list = ["al1", "al2", "al3"].map((id, i) => ({ id, name: `专辑${i + 1}`, artist: "周杰伦", artistId: "ar1", coverArt: id, year: 2000 + i, releaseDate: {} }));
+    if (type === "frequent") {
+      // 常听专辑：带播放次数、流派与年代，推荐引擎据此构建品味画像
+      const frequent = [
+        { id: "al1", name: "我很忙", artist: "周杰伦", artistId: "ar1", coverArt: "al1", year: 2007, genre: "国语流行乐", playCount: 12 },
+        { id: "al2", name: "叶惠美", artist: "周杰伦", artistId: "ar1", coverArt: "al2", year: 2003, genre: "国语流行乐", playCount: 5 },
+        { id: "al7", name: "第二天堂", artist: "林俊杰", artistId: "ar4", coverArt: "al7", year: 2004, genre: "国语流行乐", playCount: 3 },
+      ];
+      return { albumList2: { album: frequent } };
+    }
     return { albumList2: { album: type === "byGenre" ? list.slice(0, 1) : list } };
   }
   if (method === "getAlbum") return { album: { id: q.id || "al1", name: "我很忙", artist: "周杰伦", artistId: "ar1", coverArt: "al1", year: 2007, song: [songs.s2, { ...songs.s1, track: 2 }, songs.s1].map((s, i) => ({ ...s, id: ["s2", "s3", "s1"][i] })) } };
@@ -74,7 +143,12 @@ function handleApi(method, q) {
   if (method === "getArtistInfo2") return { artistInfo2: { biography: "华语歌手", similarArtist: [{ id: "ar3", name: "林俊杰" }] } };
   if (method === "getTopSongs") return { topSongs: { song: [songs.s1, songs.s3] } };
   if (method === "getGenres") return { genres: { genre: [{ value: "流行", songCount: 100 }, { value: "摇滚", songCount: 50 }] } };
-  if (method === "getSongsByGenre") return { songsByGenre: { song: [songs.s1, songs.s3] } };
+  if (method === "getSongsByGenre") {
+    const offset = Number(q.offset) || 0;
+    const count = Number(q.count) || 20;
+    const rows = nativeSongs.filter((s) => s.genre === q.genre).slice(offset, offset + count);
+    return { songsByGenre: { song: rows.map(toSubsonicSong) } };
+  }
   if (method === "getPlaylists") return { playlists: { playlist: playlists.map(({ entry, ...p }) => ({ ...p, songCount: entry.length, ...(p.rules ? { readonly: true, songCount: 0 } : {}) })) } };
   if (method === "getPlaylist") {
     const p = playlists.find((x) => x.id === q.id);
@@ -111,7 +185,11 @@ function handleApi(method, q) {
     return {};
   }
   if (method === "getStarred2") {
-    return { starred2: { song: stars.song.map((id) => songs[id]), album: [{ id: "al1", name: "我很忙", artist: "周杰伦", artistId: "ar1" }], artist: [{ id: "ar1", name: "周杰伦" }] } };
+    const starredSongs = stars.song.map((id) => {
+      const n = nativeSongs.find((x) => x.id === id);
+      return n ? toSubsonicSong(n) : songs[id];
+    });
+    return { starred2: { song: starredSongs, album: [{ id: "al1", name: "我很忙", artist: "周杰伦", artistId: "ar1" }], artist: [{ id: "ar1", name: "周杰伦" }] } };
   }
   if (method === "star" || method === "unstar") {
     const on = method === "star";
@@ -148,7 +226,7 @@ function toMultiQuery(searchParams) {
   return out;
 }
 
-const server = http.createServer((req, res) => {
+function handleRequest(req, res) {
   const u = new URL(req.url, "http://127.0.0.1");
   const q = toMultiQuery(u.searchParams);
   requests.push({ method: u.pathname, query: q, rawQuery: u.search });
@@ -159,9 +237,12 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (u.pathname === "/api/song") {
+    const rows = nativeSongList(q);
+    const start = Number(q._start) || 0;
+    const end = q._end === undefined ? rows.length : Number(q._end);
     res.setHeader("content-type", "application/json");
-    res.setHeader("X-Total-Count", "1234");
-    res.end(JSON.stringify([{ id: "s1", title: "青花瓷", artist: "周杰伦", artistId: "ar1", album: "我很忙", albumId: "al1", duration: 239, bitDepth: 24, sampleRate: 96000, year: 2007 }]));
+    res.setHeader("X-Total-Count", String(rows.length));
+    res.end(JSON.stringify(rows.slice(start, end)));
     return;
   }
   if (u.pathname === "/api/album") {
@@ -212,6 +293,18 @@ const server = http.createServer((req, res) => {
   }
   res.setHeader("content-type", "application/json");
   res.end(JSON.stringify({ "subsonic-response": { status: "ok", version: "1.16.1", openSubsonic: true, ...out } }));
+}
+
+// 包一层 try/catch：假服务器里任何未处理的异常都会让请求一直挂到客户端超时，
+// 直接返回 500 能让测试立刻失败并打印原因。
+const server = http.createServer((req, res) => {
+  try {
+    handleRequest(req, res);
+  } catch (e) {
+    console.error("fake server error:", req.url, e);
+    res.statusCode = 500;
+    res.end("error");
+  }
 });
 
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -442,6 +535,61 @@ test("manifest navigation has no Radio/Playlists-smart items and createPlaylist 
   const list = await plugin.playlists();
   assert.equal(list.length, playlists.length);
   assert.ok(!list.some((p) => p.fixed));
+});
+
+test("recommendation engine ranks by artist affinity and skips recently played tracks", async () => {
+  setupSettings();
+  stars.song = ["s1"];
+
+  const page = await plugin.browse({ page: "recommend" });
+  assert.equal(page.title, "推荐");
+
+  const main = page.sections.find((s) => s.title === "为你推荐");
+  assert.ok(main, "missing main recommendation section");
+  const ids = main.tracks.map((t) => t.id);
+  // 最近 14 天播放过的 s2 必须被排除
+  assert.ok(!ids.includes("s2"), "recently played track must be excluded");
+  // 常听艺人（周杰伦）的未播放曲目应排在最前
+  assert.equal(main.tracks[0].artists[0].name, "周杰伦", `expected the top-played artist first, got ${main.tracks[0].artists[0].name}`);
+  assert.ok(!["s1", "s2"].includes(ids[0]), "already-played tracks must not lead the list");
+
+  // 同艺人深挖只包含常听艺人（周杰伦、林俊杰）的曲目
+  const topNames = ["周杰伦", "林俊杰"];
+  const deep = page.sections.find((s) => s.title === "同艺人深挖");
+  assert.ok(deep && deep.tracks.length > 0, "missing artist deep-dive section");
+  assert.ok(deep.tracks.every((t) => t.artists.some((a) => topNames.includes(a.name))));
+
+  // 换个口味不包含常听艺人
+  const explore = page.sections.find((s) => s.title === "换个口味");
+  assert.ok(explore && explore.tracks.length > 0, "missing explore section");
+  assert.ok(explore.tracks.every((t) => !t.artists.some((a) => topNames.includes(a.name))));
+
+  // 收藏但 30 天以上没听 → 遗忘的收藏
+  const forgotten = page.sections.find((s) => s.title === "遗忘的收藏");
+  assert.ok(forgotten && forgotten.tracks.some((t) => t.id === "s1"));
+
+  // 换一批链接存在
+  const links = page.sections.find((s) => s.links);
+  assert.ok(links.links.some((l) => l.page === "recommend:1"));
+});
+
+test("home daily picks use the recommendation engine and legacy daily page still resolves", async () => {
+  setupSettings();
+  stars.song = ["s1"];
+
+  const h = await plugin.home();
+  const daily = h.sections[0];
+  assert.equal(daily.title, "每日推荐");
+  assert.ok(daily.tracks.length > 0);
+  assert.equal(daily.morePage, "recommend");
+
+  // 旧链接 daily 重定向到新推荐页
+  const legacy = await plugin.browse({ page: "daily" });
+  assert.equal(legacy.title, "推荐");
+
+  const more = await plugin.browse({ page: "recommend-more" });
+  assert.equal(more.title, "完整推荐列表");
+  assert.ok(more.sections[0].tracks.length > 0);
 });
 
 test.after(() => {
